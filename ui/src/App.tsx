@@ -39,13 +39,29 @@ CMAIN:
     ret
 `;
 
+interface LogEntry {
+  id: number;
+  time: string;
+  message: string;
+  isError: boolean;
+}
+
+function formatTimestamp(): string {
+  return new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
 interface CpuContextValue {
   code: string;
   setCode: (code: string) => void;
   onEditorMount: OnMount;
   registers: Record<string, string>;
-  statusLog: string;
-  isError: boolean;
+  logs: LogEntry[];
+  clearLogs: () => void;
   stdin: string;
   setStdin: (stdin: string) => void;
   stdout: string;
@@ -110,20 +126,54 @@ function RegistersPanel(_props: IDockviewPanelProps) {
 }
 
 function LogPanel() {
-  const { statusLog, isError } = useCpuContext();
+  const { logs, clearLogs } = useCpuContext();
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "auto" });
+  }, [logs]);
+
   return (
-    <pre
+    <div
       style={{
-        margin: 0,
-        padding: "12px",
+        position: "relative",
+        height: "100%",
+        overflowY: "auto",
+        padding: "10px 12px",
+        boxSizing: "border-box",
         fontFamily: "monospace",
         fontSize: "13px",
-        color: isError ? "#f87171" : "#34d399",
-        whiteSpace: "pre-wrap",
       }}
     >
-      {statusLog}
-    </pre>
+      <button
+        onClick={clearLogs}
+        style={{
+          position: "sticky",
+          top: 0,
+          float: "right",
+          fontSize: "11px",
+          padding: "2px 8px",
+          opacity: 0.8,
+        }}
+        title="Clear Build Log"
+      >
+        Clear
+      </button>
+      {logs.map((entry) => (
+        <div
+          key={entry.id}
+          style={{
+            marginBottom: "4px",
+            whiteSpace: "pre-wrap",
+            color: entry.isError ? "#f87171" : "#34d399",
+          }}
+        >
+          <span style={{ color: "#64748b", marginRight: "8px" }}>[{entry.time}]</span>
+          {entry.message}
+        </div>
+      ))}
+      <div ref={bottomRef} />
+    </div>
   );
 }
 
@@ -197,20 +247,38 @@ const dockviewComponents = {
 
 export default function App() {
   const workerRef = useRef<Worker | null>(null);
+  const dockviewApiRef = useRef<DockviewReadyEvent["api"] | null>(null);
   const editorRef = useRef<any>(null);
   const decorationsRef = useRef<any>(null);
   const breakpointDecorationsRef = useRef<any>(null);
 
+  const logIdRef = useRef(1);
   const [code, setCode] = useState(STARTER_CODE);
   const [stdin, setStdin] = useState("15\n");
   const [stdout, setStdout] = useState("");
   const [registers, setRegisters] = useState<Record<string, string>>({});
   const [currentLine, setCurrentLine] = useState<number | null>(null);
   const [breakpoints, setBreakpoints] = useState<number[]>([]);
-  const [statusLog, setStatusLog] = useState<string>("Click 'Build & Run' or 'Debug' to start.");
-  const [isError, setIsError] = useState(false);
+  const [logs, setLogs] = useState<LogEntry[]>(() => [
+    {
+      id: 0,
+      time: formatTimestamp(),
+      message: "Click 'Build & Run' or 'Debug' to start.",
+      isError: false,
+    },
+  ]);
   const [isDone, setIsDone] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
+
+  const appendLog = useCallback((message: string, isError = false) => {
+    const id = logIdRef.current++;
+    const time = formatTimestamp();
+    setLogs((prev) => [...prev, { id, time, message, isError }]);
+  }, []);
+
+  const clearLogs = useCallback(() => {
+    setLogs([]);
+  }, []);
 
   const spawnWorker = useCallback(() => {
     workerRef.current?.terminate();
@@ -229,37 +297,31 @@ export default function App() {
 
       setIsRunning(false);
       if (msg.type === "BUILT") {
-        setIsError(false);
-        setStatusLog(`Build succeeded (${msg.byteCount} bytes).`);
+        appendLog(`Build succeeded (${msg.byteCount} bytes).`);
       } else if (msg.type === "STATE") {
-        setIsError(false);
         setRegisters(msg.registers);
         setCurrentLine(msg.currentLine);
         setIsDone(msg.done);
         if (msg.done) {
-          setStatusLog("Execution finished.");
+          appendLog("Execution finished.");
         } else if (msg.hitBreakpoint && msg.currentLine !== null) {
-          setStatusLog(`Hit breakpoint at line ${msg.currentLine}.`);
-        } else {
-          setStatusLog("Debugging: ready to step.");
+          appendLog(`Hit breakpoint at line ${msg.currentLine}.`);
         }
       } else if (msg.type === "ERROR") {
-        setIsError(true);
         setIsDone(true);
-        setStatusLog(msg.message);
+        appendLog(msg.message, true);
       }
     };
 
     worker.onerror = (err) => {
       setIsRunning(false);
-      setIsError(true);
       setIsDone(true);
-      setStatusLog(`Worker error: ${err.message}`);
+      appendLog(`Worker error: ${err.message}`, true);
     };
 
     workerRef.current = worker;
     return worker;
-  }, []);
+  }, [appendLog]);
 
   useEffect(() => {
     const worker = spawnWorker();
@@ -328,17 +390,48 @@ export default function App() {
     );
   }, [breakpoints]);
 
+  const showRegistersPanel = () => {
+    const api = dockviewApiRef.current;
+    if (!api) return;
+    const existing = api.getPanel("registers");
+    if (existing) {
+      existing.api.setActive();
+      return;
+    }
+    const consolePanel = api.getPanel("console");
+    const editorPanel = api.getPanel("editor");
+    api.addPanel({
+      id: "registers",
+      component: "registersPanel",
+      title: "Registers",
+      ...(consolePanel
+        ? { position: { referencePanel: "console", direction: "below" as const } }
+        : editorPanel
+          ? { position: { referencePanel: "editor", direction: "right" as const } }
+          : {}),
+    });
+  };
+
+  const hideRegistersPanel = () => {
+    const api = dockviewApiRef.current;
+    const panel = api?.getPanel("registers");
+    if (panel) {
+      api?.removePanel(panel);
+    }
+  };
+
   const sendCommand = (type: Exclude<WorkerCommand["type"], "SET_BREAKPOINTS">) => {
     if (type === "BUILD") {
-      setStatusLog("Building...");
+      appendLog("Building...");
       workerRef.current?.postMessage({ type: "BUILD", source: code } satisfies WorkerCommand);
       return;
     }
     if (type === "BUILD_AND_RUN") {
+      hideRegistersPanel();
       setStdout("");
       setCurrentLine(null);
       setIsRunning(true);
-      setStatusLog("Building & running...");
+      appendLog("Building & running...");
       workerRef.current?.postMessage({
         type: "BUILD_AND_RUN",
         source: code,
@@ -347,8 +440,9 @@ export default function App() {
       return;
     }
     if (type === "LOAD") {
+      showRegistersPanel();
       setStdout("");
-      setStatusLog("Starting debug session...");
+      appendLog("Starting debug session...");
       workerRef.current?.postMessage({
         type: "LOAD",
         source: code,
@@ -359,24 +453,24 @@ export default function App() {
     }
     if (type === "CONTINUE") {
       setIsRunning(true);
-      setStatusLog("Continuing...");
+      appendLog("Continuing...");
       workerRef.current?.postMessage({ type: "CONTINUE" } satisfies WorkerCommand);
       return;
     }
     if (type === "RUN") {
       setIsRunning(true);
-      setStatusLog("Running...");
+      appendLog("Running...");
     }
     workerRef.current?.postMessage({ type } satisfies WorkerCommand);
   };
 
   const handleStop = () => {
     spawnWorker();
+    hideRegistersPanel();
     setIsRunning(false);
     setIsDone(true);
-    setIsError(false);
     setCurrentLine(null);
-    setStatusLog("Execution stopped.");
+    appendLog("Execution stopped.");
   };
 
   const handleEditorMount: OnMount = (editor, monaco) => {
@@ -461,34 +555,30 @@ export default function App() {
       ]);
       editor.pushUndoStop();
     } catch {
-      setIsError(true);
-      setStatusLog("Clipboard paste was blocked by the browser. Use Ctrl+V / Cmd+V.");
+      appendLog("Clipboard paste was blocked by the browser. Use Ctrl+V / Cmd+V.", true);
     }
   };
 
   const onReady = (event: DockviewReadyEvent) => {
+    dockviewApiRef.current = event.api;
     event.api.addPanel({
       id: "editor",
       component: "editorPanel",
       title: "main.asm",
     });
-    event.api.addPanel({
-      id: "registers",
-      component: "registersPanel",
-      title: "Registers",
-      position: { referencePanel: "editor", direction: "right" },
-    });
+    // Add Build Log below editor first so it spans the full bottom width
     event.api.addPanel({
       id: "logs",
       component: "logPanel",
       title: "Build Log",
       position: { referencePanel: "editor", direction: "below" },
     });
+    // Then split only the top row to put Input / Output on the top right
     event.api.addPanel({
       id: "console",
       component: "consolePanel",
       title: "Input / Output",
-      position: { referencePanel: "registers", direction: "below" },
+      position: { referencePanel: "editor", direction: "right" },
     });
   };
 
@@ -558,8 +648,8 @@ export default function App() {
             setCode,
             onEditorMount: handleEditorMount,
             registers,
-            statusLog,
-            isError,
+            logs,
+            clearLogs,
             stdin,
             setStdin,
             stdout,
