@@ -1,0 +1,69 @@
+import { CODE_ADDR } from "./constants";
+import io64Inc from "./macros/io64.inc?raw";
+
+export interface AssemblyResult {
+  bytes: Uint8Array;
+  listing: string;
+  map: string;
+}
+
+const WEBSASM_PRELUDE = [
+  "BITS 64",
+  `ORG 0x${CODE_ADDR.toString(16)}`,
+  "[map all /out.map]",
+  "[warning -pp-macro-redef-multi]",
+  "%imacro global 1+",
+  "%endmacro",
+  "[warning +pp-macro-redef-multi]",
+  "",
+].join("\n");
+
+async function getNasmFactory(): Promise<any> {
+  const scope = globalThis as any;
+  if (scope.createNasm) return scope.createNasm;
+
+  const response = await fetch("/wasm/nasm.js");
+  const scriptText = await response.text();
+
+  (0, eval)(scriptText);
+  return scope.createNasm;
+}
+
+/**
+ * Assembles x86-64 NASM source into raw machine-code bytes, listing, and map.
+ */
+export async function assembleSource(source: string): Promise<AssemblyResult> {
+  const createNasm = await getNasmFactory();
+  const stderrLogs: string[] = [];
+
+  const nasm = await createNasm({
+    locateFile: (file: string) => `/wasm/${file}`,
+    printErr: (line: string) => stderrLogs.push(line),
+  });
+
+  nasm.FS.writeFile("/prelude.inc", WEBSASM_PRELUDE);
+  nasm.FS.writeFile("/io64.inc", io64Inc);
+  nasm.FS.writeFile("/main.asm", source);
+
+  const exitCode = nasm.callMain([
+    "-f",
+    "bin",
+    "-p",
+    "/prelude.inc",
+    "-l",
+    "/out.lst",
+    "/main.asm",
+    "-o",
+    "/out.bin",
+  ]);
+
+  if (exitCode !== 0) {
+    throw new Error(stderrLogs.join("\n") || `NASM exited with code ${exitCode}`);
+  }
+
+  return {
+    bytes: nasm.FS.readFile("/out.bin") as Uint8Array,
+    listing: nasm.FS.readFile("/out.lst", { encoding: "utf8" }) as string,
+    map: nasm.FS.readFile("/out.map", { encoding: "utf8" }) as string,
+  };
+}

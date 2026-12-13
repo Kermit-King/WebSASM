@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import {
   DockviewReact,
@@ -6,14 +6,37 @@ import {
   type IDockviewPanelProps,
 } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
+import type { WorkerCommand, WorkerResponse } from "./engine/constants";
+import {
+  NASM_LANGUAGE_ID,
+  registerNasmLanguage,
+  WEBSASM_THEME_ID,
+} from "./editor/nasmLanguage";
 
-const STARTER_CODE = `BITS 64
-%include "io64.inc"
+const STARTER_CODE = `%include "io64.inc"
 
-mov rax, 15
-ADD_VAL rax, 27
-push rax
-pop rbx
+section .data
+    msg_dec db "Result (dec): ", 0
+    msg_hex db "Result (hex): 0x", 0
+    bonus   dq 27
+
+section .text
+global CMAIN
+CMAIN:
+    mov rbp, rsp            ; for correct debugging
+    GET_DEC 8, rax
+    add rax, [bonus]
+
+    PRINT_STRING msg_dec
+    PRINT_DEC 8, rax
+    NEWLINE
+
+    PRINT_STRING msg_hex
+    PRINT_HEX 8, rax
+    NEWLINE
+
+    xor rax, rax
+    ret
 `;
 
 interface CpuContextValue {
@@ -23,6 +46,9 @@ interface CpuContextValue {
   registers: Record<string, string>;
   statusLog: string;
   isError: boolean;
+  stdin: string;
+  setStdin: (stdin: string) => void;
+  stdout: string;
 }
 
 const CpuContext = createContext<CpuContextValue | null>(null);
@@ -38,15 +64,20 @@ function EditorPanel() {
   return (
     <Editor
       height="100%"
-      defaultLanguage="asm"
-      theme="vs-dark"
+      defaultLanguage={NASM_LANGUAGE_ID}
+      theme={WEBSASM_THEME_ID}
+      beforeMount={registerNasmLanguage}
       value={code}
       onMount={onEditorMount}
       onChange={(val) => setCode(val ?? "")}
       options={{
         minimap: { enabled: false },
         fontSize: 14,
-        glyphMargin: true,
+        glyphMargin: false,
+        folding: false,
+        showFoldingControls: "never",
+        lineDecorationsWidth: 20,
+        lineNumbersMinChars: 3,
       }}
     />
   );
@@ -96,53 +127,146 @@ function LogPanel() {
   );
 }
 
+function ConsolePanel() {
+  const { stdin, setStdin, stdout } = useCpuContext();
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        padding: "10px 12px",
+        gap: "10px",
+        boxSizing: "border-box",
+        fontFamily: "monospace",
+        fontSize: "13px",
+        color: "#e5e7eb",
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+        <label style={{ color: "#9ca3af", marginBottom: "4px", fontSize: "12px" }}>
+          Input (stdin — loaded on Build &amp; Reset)
+        </label>
+        <textarea
+          value={stdin}
+          onChange={(e) => setStdin(e.target.value)}
+          placeholder="Enter stdin values here (e.g. 15)..."
+          style={{
+            flex: 1,
+            resize: "none",
+            background: "#0b1120",
+            color: "#e5e7eb",
+            border: "1px solid #334155",
+            borderRadius: "4px",
+            padding: "8px",
+            fontFamily: "monospace",
+            fontSize: "13px",
+          }}
+        />
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+        <div style={{ color: "#9ca3af", marginBottom: "4px", fontSize: "12px" }}>
+          Output (stdout)
+        </div>
+        <pre
+          style={{
+            flex: 1,
+            margin: 0,
+            padding: "8px",
+            overflowY: "auto",
+            background: "#0b1120",
+            border: "1px solid #334155",
+            borderRadius: "4px",
+            color: stdout ? "#f8fafc" : "#64748b",
+            whiteSpace: "pre-wrap",
+          }}
+        >
+          {stdout || "(no output yet)"}
+        </pre>
+      </div>
+    </div>
+  );
+}
+
 const dockviewComponents = {
   editorPanel: EditorPanel,
   registersPanel: RegistersPanel,
   logPanel: LogPanel,
+  consolePanel: ConsolePanel,
 };
 
 export default function App() {
   const workerRef = useRef<Worker | null>(null);
   const editorRef = useRef<any>(null);
   const decorationsRef = useRef<any>(null);
+  const breakpointDecorationsRef = useRef<any>(null);
 
   const [code, setCode] = useState(STARTER_CODE);
+  const [stdin, setStdin] = useState("15\n");
+  const [stdout, setStdout] = useState("");
   const [registers, setRegisters] = useState<Record<string, string>>({});
   const [currentLine, setCurrentLine] = useState<number | null>(null);
-  const [statusLog, setStatusLog] = useState<string>("Click 'Build & Reset' to assemble.");
+  const [breakpoints, setBreakpoints] = useState<number[]>([]);
+  const [statusLog, setStatusLog] = useState<string>("Click 'Build & Run' or 'Debug' to start.");
   const [isError, setIsError] = useState(false);
   const [isDone, setIsDone] = useState(true);
+  const [isRunning, setIsRunning] = useState(false);
 
-  useEffect(() => {
+  const spawnWorker = useCallback(() => {
+    workerRef.current?.terminate();
+
     const worker = new Worker(
       new URL("./worker/cpu.worker.ts", import.meta.url),
       { type: "module" }
     );
 
-    worker.onmessage = (e) => {
-      if (e.data.type === "STATE") {
+    worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
+      const msg = e.data;
+      if (msg.type === "OUTPUT") {
+        setStdout((prev) => prev + msg.text);
+        return;
+      }
+
+      setIsRunning(false);
+      if (msg.type === "BUILT") {
         setIsError(false);
-        setRegisters(e.data.registers);
-        setCurrentLine(e.data.currentLine);
-        setIsDone(e.data.done);
-        setStatusLog(e.data.done ? "Execution finished." : "Ready to step.");
-      } else if (e.data.type === "ERROR") {
+        setStatusLog(`Build succeeded (${msg.byteCount} bytes).`);
+      } else if (msg.type === "STATE") {
+        setIsError(false);
+        setRegisters(msg.registers);
+        setCurrentLine(msg.currentLine);
+        setIsDone(msg.done);
+        if (msg.done) {
+          setStatusLog("Execution finished.");
+        } else if (msg.hitBreakpoint && msg.currentLine !== null) {
+          setStatusLog(`Hit breakpoint at line ${msg.currentLine}.`);
+        } else {
+          setStatusLog("Debugging: ready to step.");
+        }
+      } else if (msg.type === "ERROR") {
         setIsError(true);
         setIsDone(true);
-        setStatusLog(e.data.message);
+        setStatusLog(msg.message);
       }
     };
 
     worker.onerror = (err) => {
+      setIsRunning(false);
       setIsError(true);
       setIsDone(true);
       setStatusLog(`Worker error: ${err.message}`);
     };
 
     workerRef.current = worker;
-    return () => worker.terminate();
+    return worker;
   }, []);
+
+  useEffect(() => {
+    const worker = spawnWorker();
+    return () => {
+      worker.terminate();
+    };
+  }, [spawnWorker]);
 
   // Highlight the current executing line in Monaco Editor
   useEffect(() => {
@@ -173,12 +297,173 @@ export default function App() {
     }
   }, [currentLine, isDone]);
 
-  const sendCommand = (type: "LOAD" | "STEP" | "RUN") => {
-    workerRef.current?.postMessage({ type, source: code });
+  // Render breakpoint dots in Monaco's glyph margin and sync with worker
+  useEffect(() => {
+    workerRef.current?.postMessage({
+      type: "SET_BREAKPOINTS",
+      lines: breakpoints,
+    } satisfies WorkerCommand);
+
+    const editor = editorRef.current;
+    if (!editor) return;
+
+    if (!breakpointDecorationsRef.current) {
+      breakpointDecorationsRef.current = editor.createDecorationsCollection([]);
+    }
+
+    breakpointDecorationsRef.current.set(
+      breakpoints.map((line) => ({
+        range: {
+          startLineNumber: line,
+          startColumn: 1,
+          endLineNumber: line,
+          endColumn: 1,
+        },
+        options: {
+          isWholeLine: false,
+          linesDecorationsClassName: "breakpoint-glyph",
+          linesDecorationsTooltip: "Breakpoint (click to remove)",
+        },
+      }))
+    );
+  }, [breakpoints]);
+
+  const sendCommand = (type: Exclude<WorkerCommand["type"], "SET_BREAKPOINTS">) => {
+    if (type === "BUILD") {
+      setStatusLog("Building...");
+      workerRef.current?.postMessage({ type: "BUILD", source: code } satisfies WorkerCommand);
+      return;
+    }
+    if (type === "BUILD_AND_RUN") {
+      setStdout("");
+      setCurrentLine(null);
+      setIsRunning(true);
+      setStatusLog("Building & running...");
+      workerRef.current?.postMessage({
+        type: "BUILD_AND_RUN",
+        source: code,
+        stdin,
+      } satisfies WorkerCommand);
+      return;
+    }
+    if (type === "LOAD") {
+      setStdout("");
+      setStatusLog("Starting debug session...");
+      workerRef.current?.postMessage({
+        type: "LOAD",
+        source: code,
+        stdin,
+        breakpoints,
+      } satisfies WorkerCommand);
+      return;
+    }
+    if (type === "CONTINUE") {
+      setIsRunning(true);
+      setStatusLog("Continuing...");
+      workerRef.current?.postMessage({ type: "CONTINUE" } satisfies WorkerCommand);
+      return;
+    }
+    if (type === "RUN") {
+      setIsRunning(true);
+      setStatusLog("Running...");
+    }
+    workerRef.current?.postMessage({ type } satisfies WorkerCommand);
   };
 
-  const handleEditorMount: OnMount = (editor) => {
+  const handleStop = () => {
+    spawnWorker();
+    setIsRunning(false);
+    setIsDone(true);
+    setIsError(false);
+    setCurrentLine(null);
+    setStatusLog("Execution stopped.");
+  };
+
+  const handleEditorMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
+    const { GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS, GUTTER_LINE_DECORATIONS } =
+      monaco.editor.MouseTargetType;
+
+    editor.onMouseDown((e) => {
+      if (
+        (e.target.type === GUTTER_GLYPH_MARGIN ||
+          e.target.type === GUTTER_LINE_NUMBERS ||
+          e.target.type === GUTTER_LINE_DECORATIONS) &&
+        e.target.position?.lineNumber
+      ) {
+        const line = e.target.position.lineNumber;
+        setBreakpoints((prev) =>
+          prev.includes(line)
+            ? prev.filter((l) => l !== line)
+            : [...prev, line].sort((a, b) => a - b)
+        );
+      }
+    });
+  };
+
+  const handleUndo = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    editor.trigger("toolbar", "undo", null);
+  };
+
+  const handleRedo = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    editor.trigger("toolbar", "redo", null);
+  };
+
+  const handleCopy = async () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    const selection = editor.getSelection();
+    const model = editor.getModel();
+    if (!selection || !model || selection.isEmpty()) return;
+    try {
+      await navigator.clipboard.writeText(model.getValueInRange(selection));
+    } catch {
+      editor.getAction("editor.action.clipboardCopyAction")?.run();
+    }
+  };
+
+  const handleCut = async () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    const selection = editor.getSelection();
+    const model = editor.getModel();
+    if (!selection || !model || selection.isEmpty()) return;
+    try {
+      await navigator.clipboard.writeText(model.getValueInRange(selection));
+      editor.executeEdits("toolbar", [
+        { range: selection, text: "", forceMoveMarkers: true },
+      ]);
+      editor.pushUndoStop();
+    } catch {
+      editor.getAction("editor.action.clipboardCutAction")?.run();
+    }
+  };
+
+  const handlePaste = async () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    const selection = editor.getSelection();
+    if (!selection) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) return;
+      editor.executeEdits("toolbar", [
+        { range: selection, text, forceMoveMarkers: true },
+      ]);
+      editor.pushUndoStop();
+    } catch {
+      setIsError(true);
+      setStatusLog("Clipboard paste was blocked by the browser. Use Ctrl+V / Cmd+V.");
+    }
   };
 
   const onReady = (event: DockviewReadyEvent) => {
@@ -199,6 +484,12 @@ export default function App() {
       title: "Build Log",
       position: { referencePanel: "editor", direction: "below" },
     });
+    event.api.addPanel({
+      id: "console",
+      component: "consolePanel",
+      title: "Input / Output",
+      position: { referencePanel: "registers", direction: "below" },
+    });
   };
 
   return (
@@ -216,12 +507,47 @@ export default function App() {
         <strong style={{ color: "#f8fafc", marginRight: "12px", fontFamily: "monospace" }}>
           WebSASM
         </strong>
-        <button onClick={() => sendCommand("LOAD")}>Build &amp; Reset</button>
-        <button onClick={() => sendCommand("STEP")} disabled={isDone}>
+        <button onClick={handleUndo} title="Undo (Ctrl+Z)">
+          Undo
+        </button>
+        <button onClick={handleRedo} title="Redo (Ctrl+Y)">
+          Redo
+        </button>
+        <button onClick={handleCut} title="Cut (Ctrl+X)">
+          Cut
+        </button>
+        <button onClick={handleCopy} title="Copy (Ctrl+C)">
+          Copy
+        </button>
+        <button onClick={handlePaste} title="Paste (Ctrl+V)">
+          Paste
+        </button>
+        <span style={{ width: "1px", height: "20px", background: "#334155", margin: "0 4px" }} />
+        <button onClick={() => sendCommand("BUILD")} disabled={isRunning} title="Assemble only">
+          Build
+        </button>
+        <button onClick={() => sendCommand("BUILD_AND_RUN")} disabled={isRunning} title="Assemble and run to completion">
+          Build &amp; Run
+        </button>
+        <button onClick={handleStop} disabled={!isRunning} title="Stop running program">
+          Stop
+        </button>
+        <span style={{ width: "1px", height: "20px", background: "#334155", margin: "0 4px" }} />
+        <button
+          onClick={() => sendCommand(isDone ? "LOAD" : "CONTINUE")}
+          disabled={isRunning}
+          title={isDone ? "Start debug session" : "Continue until next breakpoint"}
+        >
+          {isDone ? "Debug" : "Continue"}
+        </button>
+        <button onClick={() => sendCommand("STEP_OVER")} disabled={isDone || isRunning} title="Step Over (skip into calls)">
+          Step Over
+        </button>
+        <button onClick={() => sendCommand("STEP_INTO")} disabled={isDone || isRunning} title="Step Into">
           Step Into
         </button>
-        <button onClick={() => sendCommand("RUN")} disabled={isDone}>
-          Run All
+        <button onClick={handleStop} disabled={isDone && !isRunning} title="Stop debug session">
+          Stop
         </button>
       </div>
 
@@ -234,6 +560,9 @@ export default function App() {
             registers,
             statusLog,
             isError,
+            stdin,
+            setStdin,
+            stdout,
           }}
         >
           <DockviewReact

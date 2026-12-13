@@ -117,3 +117,19 @@ html, body, #root {
   background-color: rgba(250, 204, 21, 0.22);
   border-left: 3px solid #facc15;
 }
+
+.breakpoint-glyph {
+  background-color: #ef4444;
+  border-radius: 50%;
+  width: 10px !important;
+  height: 10px !important;
+  margin-left: 5px;
+  margin-top: 5px;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+  cursor: pointer;
+}
+
+.monaco-editor .margin-view-overlays .line-numbers,
+.monaco-editor .margin-view-overlays .cldr {
+  cursor: pointer;
+}
