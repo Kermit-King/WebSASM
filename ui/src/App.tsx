@@ -23,7 +23,6 @@ section .data
 section .text
 global CMAIN
 CMAIN:
-    mov rbp, rsp            ; for correct debugging
     GET_DEC 8, rax
     add rax, [bonus]
 
@@ -53,6 +52,38 @@ function formatTimestamp(): string {
     second: "2-digit",
     hour12: false,
   });
+}
+
+function ensureDebugPrologue(
+  source: string,
+  breakpoints: number[]
+): { source: string; breakpoints: number[]; inserted: boolean } {
+  const lines = source.split("\n");
+  const cmainIdx = lines.findIndex((line) => /^\s*(?:CMAIN|main)\s*:/i.test(line));
+  if (cmainIdx === -1) {
+    return { source, breakpoints, inserted: false };
+  }
+
+  for (let i = cmainIdx + 1; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed || trimmed.startsWith(";")) continue;
+    if (/^mov\s+rbp\s*,\s*rsp\b/i.test(trimmed)) {
+      return { source, breakpoints, inserted: false };
+    }
+    break;
+  }
+
+  const insertLineNum = cmainIdx + 2;
+  lines.splice(cmainIdx + 1, 0, "    mov rbp, rsp ; for correct debugging");
+  const shiftedBreakpoints = breakpoints.map((line) =>
+    line >= insertLineNum ? line + 1 : line
+  );
+
+  return {
+    source: lines.join("\n"),
+    breakpoints: shiftedBreakpoints,
+    inserted: true,
+  };
 }
 
 interface CpuContextValue {
@@ -101,24 +132,42 @@ function EditorPanel() {
 
 function RegistersPanel(_props: IDockviewPanelProps) {
   const { registers } = useCpuContext();
+  const prevRegsRef = useRef<Record<string, string>>({});
+  const prevRegs = prevRegsRef.current;
+
+  useEffect(() => {
+    prevRegsRef.current = registers;
+  }, [registers]);
+
   return (
-    <div style={{ padding: "12px", fontFamily: "monospace", color: "#e5e7eb", overflowY: "auto", height: "100%" }}>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+    <div style={{ padding: "12px", fontFamily: "monospace", color: "#e5e7eb", overflowY: "auto", height: "100%", boxSizing: "border-box" }}>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
         <thead>
           <tr style={{ borderBottom: "1px solid #374151", textAlign: "left", color: "#9ca3af" }}>
-            <th style={{ paddingBottom: "6px" }}>Register</th>
-            <th style={{ paddingBottom: "6px" }}>Hex (64-bit)</th>
-            <th style={{ paddingBottom: "6px" }}>Decimal</th>
+            <th style={{ paddingBottom: "6px" }}>Reg</th>
+            <th style={{ paddingBottom: "6px" }}>Hex</th>
+            <th style={{ paddingBottom: "6px" }}>Dec</th>
           </tr>
         </thead>
         <tbody>
-          {Object.entries(registers).map(([name, hexVal]) => (
-            <tr key={name} style={{ borderBottom: "1px solid #1f2937" }}>
-              <td style={{ padding: "5px 0", fontWeight: "bold", color: "#60a5fa" }}>{name}</td>
-              <td>{hexVal}</td>
-              <td>{BigInt(hexVal).toString(10)}</td>
-            </tr>
-          ))}
+          {Object.entries(registers).map(([name, hexVal]) => {
+            const changed = prevRegs[name] !== undefined && prevRegs[name] !== hexVal;
+            return (
+              <tr
+                key={name}
+                style={{
+                  borderBottom: "1px solid #1f2937",
+                  color: changed ? "#fde047" : undefined,
+                }}
+              >
+                <td style={{ padding: "4px 6px 4px 0", fontWeight: "bold", color: changed ? "#fde047" : "#60a5fa" }}>
+                  {name}
+                </td>
+                <td style={{ paddingRight: "8px" }}>{hexVal}</td>
+                <td>{BigInt(hexVal).toString(10)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -280,6 +329,14 @@ export default function App() {
     setLogs([]);
   }, []);
 
+  const hideRegistersPanel = useCallback(() => {
+    const api = dockviewApiRef.current;
+    const panel = api?.getPanel("registers");
+    if (panel) {
+      api?.removePanel(panel);
+    }
+  }, []);
+
   const spawnWorker = useCallback(() => {
     workerRef.current?.terminate();
 
@@ -303,12 +360,14 @@ export default function App() {
         setCurrentLine(msg.currentLine);
         setIsDone(msg.done);
         if (msg.done) {
+          hideRegistersPanel();
           appendLog("Execution finished.");
         } else if (msg.hitBreakpoint && msg.currentLine !== null) {
           appendLog(`Hit breakpoint at line ${msg.currentLine}.`);
         }
       } else if (msg.type === "ERROR") {
         setIsDone(true);
+        hideRegistersPanel();
         appendLog(msg.message, true);
       }
     };
@@ -316,12 +375,13 @@ export default function App() {
     worker.onerror = (err) => {
       setIsRunning(false);
       setIsDone(true);
+      hideRegistersPanel();
       appendLog(`Worker error: ${err.message}`, true);
     };
 
     workerRef.current = worker;
     return worker;
-  }, [appendLog]);
+  }, [appendLog, hideRegistersPanel]);
 
   useEffect(() => {
     const worker = spawnWorker();
@@ -398,26 +458,13 @@ export default function App() {
       existing.api.setActive();
       return;
     }
-    const consolePanel = api.getPanel("console");
-    const editorPanel = api.getPanel("editor");
     api.addPanel({
       id: "registers",
       component: "registersPanel",
       title: "Registers",
-      ...(consolePanel
-        ? { position: { referencePanel: "console", direction: "below" as const } }
-        : editorPanel
-          ? { position: { referencePanel: "editor", direction: "right" as const } }
-          : {}),
+      position: { direction: "right" },
+      initialWidth: 340,
     });
-  };
-
-  const hideRegistersPanel = () => {
-    const api = dockviewApiRef.current;
-    const panel = api?.getPanel("registers");
-    if (panel) {
-      api?.removePanel(panel);
-    }
   };
 
   const sendCommand = (type: Exclude<WorkerCommand["type"], "SET_BREAKPOINTS">) => {
@@ -440,14 +487,19 @@ export default function App() {
       return;
     }
     if (type === "LOAD") {
+      const prepared = ensureDebugPrologue(code, breakpoints);
+      if (prepared.inserted) {
+        setCode(prepared.source);
+        setBreakpoints(prepared.breakpoints);
+      }
       showRegistersPanel();
       setStdout("");
       appendLog("Starting debug session...");
       workerRef.current?.postMessage({
         type: "LOAD",
-        source: code,
+        source: prepared.source,
         stdin,
-        breakpoints,
+        breakpoints: prepared.breakpoints,
       } satisfies WorkerCommand);
       return;
     }

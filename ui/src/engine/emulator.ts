@@ -250,24 +250,46 @@ export class CpuEmulator {
 
   getRegisters(): Record<string, string> {
     if (!this.isReady()) return {};
-    const regs = [
+    const regs64 = [
       ["RAX", this.uc.X86_REG_RAX],
       ["RBX", this.uc.X86_REG_RBX],
       ["RCX", this.uc.X86_REG_RCX],
       ["RDX", this.uc.X86_REG_RDX],
       ["RSI", this.uc.X86_REG_RSI],
       ["RDI", this.uc.X86_REG_RDI],
-      ["RSP", this.uc.X86_REG_RSP],
       ["RBP", this.uc.X86_REG_RBP],
+      ["RSP", this.uc.X86_REG_RSP],
+      ["R8", this.uc.X86_REG_R8],
+      ["R9", this.uc.X86_REG_R9],
+      ["R10", this.uc.X86_REG_R10],
+      ["R11", this.uc.X86_REG_R11],
+      ["R12", this.uc.X86_REG_R12],
+      ["R13", this.uc.X86_REG_R13],
+      ["R14", this.uc.X86_REG_R14],
+      ["R15", this.uc.X86_REG_R15],
       ["RIP", this.uc.X86_REG_RIP],
       ["EFLAGS", this.uc.X86_REG_EFLAGS],
     ] as const;
 
+    const segRegs = [
+      ["CS", this.uc.X86_REG_CS],
+      ["SS", this.uc.X86_REG_SS],
+      ["DS", this.uc.X86_REG_DS],
+      ["ES", this.uc.X86_REG_ES],
+      ["FS", this.uc.X86_REG_FS],
+      ["GS", this.uc.X86_REG_GS],
+    ] as const;
+
     const snapshot: Record<string, string> = {};
-    for (const [name, id] of regs) {
+    for (const [name, id] of regs64) {
       const val = BigInt(this.emu.reg_read_i64(id));
       snapshot[name] =
         "0x" + BigInt.asUintN(64, val).toString(16).padStart(16, "0");
+    }
+    for (const [name, id] of segRegs) {
+      const val = BigInt(this.emu.reg_read_i64(id));
+      snapshot[name] =
+        "0x" + BigInt.asUintN(16, val).toString(16).padStart(4, "0");
     }
     return snapshot;
   }

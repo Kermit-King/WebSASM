@@ -51,6 +51,23 @@ test("parseListing ignores non-byte lines inside nested macro expansions (<2>)",
   });
 });
 
+test("parseListing handles cross-section relocation bytes like (00000000) inside macros", () => {
+  const lst = [
+    "    15                                      PRINT_STRING msg_dec",
+    "   201 00000020 9C                  <1>  pushfq",
+    "   212 00000023 488D3D(00000000)    <1>  lea rdi, [rel %1]",
+    "   215 0000002A B805000000          <1>  mov rax, SYS_PRINT_STRING",
+  ].join("\n");
+
+  const map = parseListing(lst);
+
+  assert.deepEqual(map, {
+    [CODE_ADDR + 0x20]: 15,
+    [CODE_ADDR + 0x23]: 15,
+    [CODE_ADDR + 0x2a]: 15,
+  });
+});
+
 test("parseListing handles empty listing", () => {
   assert.deepEqual(parseListing(""), {});
 });

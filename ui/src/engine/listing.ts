@@ -17,7 +17,7 @@ export function parseListing(
 
   for (const line of lines) {
     const instrMatch = line.match(
-      /^\s*(\d+)\s+([0-9A-Fa-f]{8})\s+[0-9A-Fa-f-]+(?:\s+(<\d+>))?/
+      /^\s*(\d+)\s+([0-9A-Fa-f]{8})\s+[0-9A-Fa-f]\S*(?:\s+(<\d+>))?/
     );
 
     if (instrMatch) {
