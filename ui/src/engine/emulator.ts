@@ -7,6 +7,7 @@ import {
   STEP_LINE_INSTRUCTION_LIMIT,
 } from "./constants";
 import { attachIoHook, StdinBuffer } from "./io";
+import type { StackSlot } from "./memory";
 
 export interface EmulatorLoadOptions {
   stdin?: string;
@@ -292,6 +293,41 @@ export class CpuEmulator {
         "0x" + BigInt.asUintN(16, val).toString(16).padStart(4, "0");
     }
     return snapshot;
+  }
+
+  readMemory(addr: number, length: number): Uint8Array {
+    if (!this.isReady()) return new Uint8Array(0);
+    return this.emu.mem_read(addr, length) as Uint8Array;
+  }
+
+  /**
+   * Reads up to `slots` 64-bit qwords from the emulated stack starting at RSP.
+   */
+  readStack(slots = 8): StackSlot[] {
+    if (!this.isReady()) return [];
+    const rsp = this.getRsp();
+    const stackLimit = STACK_ADDR + MEM_SIZE;
+    const result: StackSlot[] = [];
+
+    for (let i = 0; i < slots; i++) {
+      const addr = rsp + i * 8;
+      if (addr < STACK_ADDR || addr + 8 > stackLimit) break;
+      try {
+        const bytes = this.emu.mem_read(addr, 8) as Uint8Array;
+        const view = new DataView(bytes.buffer, bytes.byteOffset, 8);
+        const val = view.getBigUint64(0, true);
+        result.push({
+          address: "0x" + addr.toString(16),
+          offsetLabel: i === 0 ? "RSP" : `RSP+${i * 8}`,
+          hex: "0x" + val.toString(16).padStart(16, "0"),
+          dec: BigInt.asIntN(64, val).toString(10),
+        });
+      } catch {
+        break;
+      }
+    }
+
+    return result;
   }
 
   dispose(): void {

@@ -12,6 +12,7 @@ export interface SectionInfo {
 export interface MapInfo {
   sections: Record<string, SectionInfo>;
   symbols: Record<string, number>;
+  symbolSections: Record<string, string>;
 }
 
 /**
@@ -21,9 +22,11 @@ export interface MapInfo {
 export function parseMapFile(mapText: string): MapInfo {
   const sections: Record<string, SectionInfo> = {};
   const symbols: Record<string, number> = {};
+  const symbolSections: Record<string, string> = {};
 
   const lines = mapText.split(/\r?\n/);
   let mode: "none" | "sections" | "symbols" = "none";
+  let currentSymbolSection = ".text";
 
   for (const line of lines) {
     if (line.startsWith("-- Sections (summary)")) {
@@ -60,6 +63,11 @@ export function parseMapFile(mapText: string): MapInfo {
     }
 
     if (mode === "symbols") {
+      const secHeader = line.match(/^----\s+Section\s+(\S+)\s+-+/);
+      if (secHeader) {
+        currentSymbolSection = secHeader[1]!;
+        continue;
+      }
       // Example:
       //           100000            100000  main
       const match = line.match(
@@ -69,11 +77,12 @@ export function parseMapFile(mapText: string): MapInfo {
         const virtualAddr = parseInt(match[2]!, 16);
         const name = match[3]!;
         symbols[name] = virtualAddr;
+        symbolSections[name] = currentSymbolSection;
       }
     }
   }
 
-  return { sections, symbols };
+  return { sections, symbols, symbolSections };
 }
 
 /**

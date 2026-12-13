@@ -1,3 +1,10 @@
+import type {
+  StackSlot,
+  SymbolEntry,
+  WatchRequest,
+  WatchValue,
+} from "./memory";
+
 export const CODE_ADDR = 0x100000;
 export const STACK_ADDR = 0x700000;
 export const MEM_SIZE = 2 * 1024 * 1024;
@@ -7,8 +14,15 @@ export const STEP_LINE_INSTRUCTION_LIMIT = 10_000;
 export type WorkerCommand =
   | { type: "BUILD"; source: string }
   | { type: "BUILD_AND_RUN"; source: string; stdin?: string }
-  | { type: "LOAD"; source: string; stdin?: string; breakpoints?: number[] }
+  | {
+      type: "LOAD";
+      source: string;
+      stdin?: string;
+      breakpoints?: number[];
+      watches?: WatchRequest[];
+    }
   | { type: "SET_BREAKPOINTS"; lines: number[] }
+  | { type: "SET_WATCHES"; watches: WatchRequest[] }
   | { type: "STEP_INTO" }
   | { type: "STEP_OVER" }
   | { type: "CONTINUE" }
@@ -25,6 +39,9 @@ export type WorkerResponse =
       currentLine: number | null;
       done: boolean;
       hitBreakpoint?: boolean;
+      stack: StackSlot[];
+      watchValues: WatchValue[];
+      symbols: SymbolEntry[];
     }
   | {
       type: "OUTPUT";

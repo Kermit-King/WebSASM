@@ -3,24 +3,90 @@ import { CODE_ADDR, type WorkerCommand, type WorkerResponse } from "../engine/co
 import { CpuEmulator } from "../engine/emulator";
 import { buildLineToAddressMap, parseListing } from "../engine/listing";
 import { parseMapFile, resolveEntryAndBounds } from "../engine/mapParser";
+import {
+  formatMemoryBytes,
+  resolveWatchAddress,
+  type SymbolEntry,
+  type WatchRequest,
+  type WatchValue,
+} from "../engine/memory";
 
 const emulator = new CpuEmulator();
 let addressToLine: Record<number, number> = {};
 let lineToAddr: Record<number, number> = {};
+let symbolMap: Record<string, number> = {};
+let dataSymbols: SymbolEntry[] = [];
 let breakpointLines: number[] = [];
+let watchRequests: WatchRequest[] = [];
 
 function postResponse(message: WorkerResponse): void {
   self.postMessage(message);
 }
 
+function evaluateWatches(registers: Record<string, string>): WatchValue[] {
+  if (!emulator.isReady()) return [];
+
+  return watchRequests.map((req) => {
+    const addr = resolveWatchAddress(req.expr, symbolMap, registers);
+    if (addr === null) {
+      return {
+        id: req.id,
+        expr: req.expr,
+        address: null,
+        value: "",
+        error: "Unknown symbol or address",
+      };
+    }
+
+    const addrHex = "0x" + addr.toString(16);
+    try {
+      if (req.format === "ascii") {
+        // Read up to 64 bytes one-by-one until NUL so we never cross unmapped pages
+        const buf: number[] = [];
+        for (let i = 0; i < 64; i++) {
+          const byte = emulator.readMemory(addr + i, 1)[0]!;
+          buf.push(byte);
+          if (byte === 0) break;
+        }
+        return {
+          id: req.id,
+          expr: req.expr,
+          address: addrHex,
+          value: formatMemoryBytes(new Uint8Array(buf), req.size, "ascii"),
+        };
+      }
+
+      const bytes = emulator.readMemory(addr, req.size);
+      return {
+        id: req.id,
+        expr: req.expr,
+        address: addrHex,
+        value: formatMemoryBytes(bytes, req.size, req.format),
+      };
+    } catch {
+      return {
+        id: req.id,
+        expr: req.expr,
+        address: addrHex,
+        value: "",
+        error: "Unmapped memory",
+      };
+    }
+  });
+}
+
 function broadcastState(done: boolean, hitBreakpoint = false): void {
   const rip = emulator.getRip();
+  const registers = emulator.getRegisters();
   postResponse({
     type: "STATE",
-    registers: emulator.getRegisters(),
+    registers,
     currentLine: addressToLine[rip] ?? null,
     done,
     hitBreakpoint,
+    stack: emulator.readStack(8),
+    watchValues: evaluateWatches(registers),
+    symbols: dataSymbols,
   });
 }
 
@@ -44,6 +110,18 @@ async function assembleAndLoad(source: string, stdin?: string): Promise<void> {
     CODE_ADDR
   );
 
+  symbolMap = mapInfo.symbols;
+  dataSymbols = Object.entries(mapInfo.symbols)
+    .filter(([name]) => {
+      const sec = (mapInfo.symbolSections[name] ?? "").toLowerCase();
+      return !name.startsWith("..@") && sec !== ".text";
+    })
+    .map(([name, addr]) => ({
+      name,
+      address: "0x" + addr.toString(16),
+      section: mapInfo.symbolSections[name] ?? ".data",
+    }));
+
   addressToLine = parseListing(listing, CODE_ADDR, sectionStarts);
   lineToAddr = buildLineToAddressMap(addressToLine);
   await emulator.load(bytes, {
@@ -63,6 +141,14 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
       return;
     }
 
+    if (cmd.type === "SET_WATCHES") {
+      watchRequests = cmd.watches;
+      if (emulator.isReady() && !emulator.isDone()) {
+        broadcastState(false);
+      }
+      return;
+    }
+
     if (cmd.type === "BUILD") {
       const { bytes } = await assembleSource(cmd.source);
       postResponse({ type: "BUILT", byteCount: bytes.length });
@@ -79,6 +165,9 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
     if (cmd.type === "LOAD") {
       if (cmd.breakpoints) {
         breakpointLines = cmd.breakpoints;
+      }
+      if (cmd.watches) {
+        watchRequests = cmd.watches;
       }
       await assembleAndLoad(cmd.source, cmd.stdin);
       broadcastState(emulator.isDone());

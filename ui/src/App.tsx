@@ -7,6 +7,14 @@ import {
 } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import type { WorkerCommand, WorkerResponse } from "./engine/constants";
+import type {
+  StackSlot,
+  SymbolEntry,
+  WatchFormat,
+  WatchRequest,
+  WatchSize,
+  WatchValue,
+} from "./engine/memory";
 import {
   NASM_LANGUAGE_ID,
   registerNasmLanguage,
@@ -91,6 +99,13 @@ interface CpuContextValue {
   setCode: (code: string) => void;
   onEditorMount: OnMount;
   registers: Record<string, string>;
+  stack: StackSlot[];
+  symbols: SymbolEntry[];
+  watches: WatchRequest[];
+  watchValues: WatchValue[];
+  addWatch: (expr: string, size: WatchSize, format: WatchFormat) => void;
+  updateWatch: (id: string, patch: Partial<Pick<WatchRequest, "size" | "format">>) => void;
+  removeWatch: (id: string) => void;
   logs: LogEntry[];
   clearLogs: () => void;
   stdin: string;
@@ -287,9 +302,301 @@ function ConsolePanel() {
   );
 }
 
+function MemoryPanel() {
+  const {
+    stack,
+    symbols,
+    watches,
+    watchValues,
+    addWatch,
+    updateWatch,
+    removeWatch,
+  } = useCpuContext();
+  const [exprInput, setExprInput] = useState("");
+  const [sizeInput, setSizeInput] = useState<WatchSize>(8);
+  const [formatInput, setFormatInput] = useState<WatchFormat>("dec");
+
+  const prevWatchRef = useRef<Record<string, string>>({});
+  const prevWatchMap = prevWatchRef.current;
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    for (const w of watchValues) next[w.id] = w.value;
+    prevWatchRef.current = next;
+  }, [watchValues]);
+
+  const prevStackRef = useRef<Record<string, string>>({});
+  const prevStackMap = prevStackRef.current;
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    for (const s of stack) next[s.address] = s.hex;
+    prevStackRef.current = next;
+  }, [stack]);
+
+  const watchValueById = new Map(watchValues.map((w) => [w.id, w]));
+
+  const handleAdd = () => {
+    const trimmed = exprInput.trim();
+    if (!trimmed) return;
+    addWatch(trimmed, sizeInput, formatInput);
+    setExprInput("");
+  };
+
+  const quickAddSymbol = (sym: SymbolEntry) => {
+    const looksLikeString = /msg|str|buf|name|text|prompt/i.test(sym.name);
+    addWatch(sym.name, looksLikeString ? 1 : 8, looksLikeString ? "ascii" : "dec");
+  };
+
+  return (
+    <div
+      style={{
+        padding: "10px 12px",
+        fontFamily: "monospace",
+        fontSize: "12px",
+        color: "#e5e7eb",
+        overflowY: "auto",
+        height: "100%",
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
+        gap: "12px",
+      }}
+    >
+      <div>
+        <div style={{ color: "#9ca3af", fontWeight: "bold", marginBottom: "6px" }}>
+          Watch Variables / Memory
+        </div>
+        <div style={{ display: "flex", gap: "4px", marginBottom: "6px" }}>
+          <input
+            type="text"
+            value={exprInput}
+            onChange={(e) => setExprInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleAdd();
+            }}
+            placeholder="bonus, msg_dec, rsp+8, 0x100060"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              background: "#0b1120",
+              color: "#e5e7eb",
+              border: "1px solid #334155",
+              borderRadius: "4px",
+              padding: "4px 6px",
+              fontFamily: "monospace",
+              fontSize: "12px",
+            }}
+          />
+          <select
+            value={sizeInput}
+            onChange={(e) => setSizeInput(Number(e.target.value) as WatchSize)}
+            style={{
+              background: "#0b1120",
+              color: "#e5e7eb",
+              border: "1px solid #334155",
+              borderRadius: "4px",
+              padding: "2px 4px",
+              fontSize: "11px",
+            }}
+          >
+            <option value={1}>1B</option>
+            <option value={2}>2B</option>
+            <option value={4}>4B</option>
+            <option value={8}>8B</option>
+          </select>
+          <select
+            value={formatInput}
+            onChange={(e) => setFormatInput(e.target.value as WatchFormat)}
+            style={{
+              background: "#0b1120",
+              color: "#e5e7eb",
+              border: "1px solid #334155",
+              borderRadius: "4px",
+              padding: "2px 4px",
+              fontSize: "11px",
+            }}
+          >
+            <option value="dec">Dec</option>
+            <option value="udec">UDec</option>
+            <option value="hex">Hex</option>
+            <option value="ascii">ASCII</option>
+          </select>
+          <button onClick={handleAdd} style={{ padding: "2px 8px", fontSize: "11px" }}>
+            Add
+          </button>
+        </div>
+
+        {symbols.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginBottom: "8px" }}>
+            {symbols.map((sym) => (
+              <button
+                key={sym.name}
+                onClick={() => quickAddSymbol(sym)}
+                title={`${sym.section} @ ${sym.address} — click to watch`}
+                style={{
+                  fontSize: "11px",
+                  padding: "1px 6px",
+                  background: "#1e293b",
+                  color: "#93c5fd",
+                  border: "1px solid #334155",
+                  borderRadius: "4px",
+                  cursor: "pointer",
+                }}
+              >
+                + {sym.name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {watches.length > 0 ? (
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+            <thead>
+              <tr style={{ borderBottom: "1px solid #374151", textAlign: "left", color: "#9ca3af" }}>
+                <th style={{ paddingBottom: "4px" }}>Expr</th>
+                <th style={{ paddingBottom: "4px" }}>Type</th>
+                <th style={{ paddingBottom: "4px" }}>Value</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {watches.map((req) => {
+                const res = watchValueById.get(req.id);
+                const changed =
+                  res !== undefined &&
+                  !res.error &&
+                  prevWatchMap[req.id] !== undefined &&
+                  prevWatchMap[req.id] !== res.value;
+                return (
+                  <tr
+                    key={req.id}
+                    style={{
+                      borderBottom: "1px solid #1f2937",
+                      color: changed ? "#fde047" : undefined,
+                    }}
+                  >
+                    <td
+                      style={{ padding: "4px 6px 4px 0", fontWeight: "bold", color: "#60a5fa" }}
+                      title={res?.address ?? undefined}
+                    >
+                      {req.expr}
+                    </td>
+                    <td style={{ paddingRight: "6px", whiteSpace: "nowrap" }}>
+                      {req.format !== "ascii" && (
+                        <select
+                          value={req.size}
+                          onChange={(e) =>
+                            updateWatch(req.id, { size: Number(e.target.value) as WatchSize })
+                          }
+                          style={{
+                            background: "transparent",
+                            color: "#9ca3af",
+                            border: "none",
+                            fontSize: "11px",
+                          }}
+                        >
+                          <option value={1} style={{ background: "#0f172a" }}>1B</option>
+                          <option value={2} style={{ background: "#0f172a" }}>2B</option>
+                          <option value={4} style={{ background: "#0f172a" }}>4B</option>
+                          <option value={8} style={{ background: "#0f172a" }}>8B</option>
+                        </select>
+                      )}
+                      <select
+                        value={req.format}
+                        onChange={(e) =>
+                          updateWatch(req.id, { format: e.target.value as WatchFormat })
+                        }
+                        style={{
+                          background: "transparent",
+                          color: "#9ca3af",
+                          border: "none",
+                          fontSize: "11px",
+                        }}
+                      >
+                        <option value="dec" style={{ background: "#0f172a" }}>Dec</option>
+                        <option value="udec" style={{ background: "#0f172a" }}>UDec</option>
+                        <option value="hex" style={{ background: "#0f172a" }}>Hex</option>
+                        <option value="ascii" style={{ background: "#0f172a" }}>ASCII</option>
+                      </select>
+                    </td>
+                    <td style={{ wordBreak: "break-all" }}>
+                      {res?.error ? (
+                        <span style={{ color: "#f87171" }}>{res.error}</span>
+                      ) : (
+                        res?.value ?? "—"
+                      )}
+                    </td>
+                    <td style={{ textAlign: "right" }}>
+                      <button
+                        onClick={() => removeWatch(req.id)}
+                        title="Remove watch"
+                        style={{
+                          background: "transparent",
+                          border: "none",
+                          color: "#94a3b8",
+                          cursor: "pointer",
+                          padding: "0 4px",
+                        }}
+                      >
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <div style={{ color: "#64748b", fontSize: "11px" }}>
+            Click a variable chip above or enter an expression to inspect memory.
+          </div>
+        )}
+      </div>
+
+      <div>
+        <div style={{ color: "#9ca3af", fontWeight: "bold", marginBottom: "6px" }}>
+          Stack (RSP)
+        </div>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid #374151", textAlign: "left", color: "#9ca3af" }}>
+              <th style={{ paddingBottom: "4px" }}>Slot</th>
+              <th style={{ paddingBottom: "4px" }}>Addr</th>
+              <th style={{ paddingBottom: "4px" }}>Hex</th>
+            </tr>
+          </thead>
+          <tbody>
+            {stack.map((slot) => {
+              const changed =
+                prevStackMap[slot.address] !== undefined &&
+                prevStackMap[slot.address] !== slot.hex;
+              return (
+                <tr
+                  key={slot.address}
+                  style={{
+                    borderBottom: "1px solid #1f2937",
+                    color: changed ? "#fde047" : undefined,
+                  }}
+                  title={`Decimal: ${slot.dec}`}
+                >
+                  <td style={{ padding: "3px 6px 3px 0", color: "#4ec9b0", fontWeight: "bold" }}>
+                    {slot.offsetLabel}
+                  </td>
+                  <td style={{ paddingRight: "6px", color: "#94a3b8" }}>{slot.address}</td>
+                  <td>{slot.hex}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 const dockviewComponents = {
   editorPanel: EditorPanel,
   registersPanel: RegistersPanel,
+  memoryPanel: MemoryPanel,
   logPanel: LogPanel,
   consolePanel: ConsolePanel,
 };
@@ -302,10 +609,15 @@ export default function App() {
   const breakpointDecorationsRef = useRef<any>(null);
 
   const logIdRef = useRef(1);
+  const watchIdRef = useRef(1);
   const [code, setCode] = useState(STARTER_CODE);
   const [stdin, setStdin] = useState("15\n");
   const [stdout, setStdout] = useState("");
   const [registers, setRegisters] = useState<Record<string, string>>({});
+  const [stack, setStack] = useState<StackSlot[]>([]);
+  const [symbols, setSymbols] = useState<SymbolEntry[]>([]);
+  const [watches, setWatches] = useState<WatchRequest[]>([]);
+  const [watchValues, setWatchValues] = useState<WatchValue[]>([]);
   const [currentLine, setCurrentLine] = useState<number | null>(null);
   const [breakpoints, setBreakpoints] = useState<number[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>(() => [
@@ -329,11 +641,35 @@ export default function App() {
     setLogs([]);
   }, []);
 
-  const hideRegistersPanel = useCallback(() => {
+  const addWatch = useCallback(
+    (expr: string, size: WatchSize, format: WatchFormat) => {
+      const id = `w-${watchIdRef.current++}`;
+      setWatches((prev) => [...prev, { id, expr, size, format }]);
+    },
+    []
+  );
+
+  const updateWatch = useCallback(
+    (id: string, patch: Partial<Pick<WatchRequest, "size" | "format">>) => {
+      setWatches((prev) =>
+        prev.map((w) => (w.id === id ? { ...w, ...patch } : w))
+      );
+    },
+    []
+  );
+
+  const removeWatch = useCallback((id: string) => {
+    setWatches((prev) => prev.filter((w) => w.id !== id));
+  }, []);
+
+  const hideDebugPanels = useCallback(() => {
     const api = dockviewApiRef.current;
-    const panel = api?.getPanel("registers");
-    if (panel) {
-      api?.removePanel(panel);
+    if (!api) return;
+    for (const id of ["memory", "registers"]) {
+      const panel = api.getPanel(id);
+      if (panel) {
+        api.removePanel(panel);
+      }
     }
   }, []);
 
@@ -357,17 +693,20 @@ export default function App() {
         appendLog(`Build succeeded (${msg.byteCount} bytes).`);
       } else if (msg.type === "STATE") {
         setRegisters(msg.registers);
+        setStack(msg.stack);
+        setSymbols(msg.symbols);
+        setWatchValues(msg.watchValues);
         setCurrentLine(msg.currentLine);
         setIsDone(msg.done);
         if (msg.done) {
-          hideRegistersPanel();
+          hideDebugPanels();
           appendLog("Execution finished.");
         } else if (msg.hitBreakpoint && msg.currentLine !== null) {
           appendLog(`Hit breakpoint at line ${msg.currentLine}.`);
         }
       } else if (msg.type === "ERROR") {
         setIsDone(true);
-        hideRegistersPanel();
+        hideDebugPanels();
         appendLog(msg.message, true);
       }
     };
@@ -375,13 +714,13 @@ export default function App() {
     worker.onerror = (err) => {
       setIsRunning(false);
       setIsDone(true);
-      hideRegistersPanel();
+      hideDebugPanels();
       appendLog(`Worker error: ${err.message}`, true);
     };
 
     workerRef.current = worker;
     return worker;
-  }, [appendLog, hideRegistersPanel]);
+  }, [appendLog, hideDebugPanels]);
 
   useEffect(() => {
     const worker = spawnWorker();
@@ -450,31 +789,47 @@ export default function App() {
     );
   }, [breakpoints]);
 
-  const showRegistersPanel = () => {
+  // Sync watch list with worker so additions/format changes evaluate immediately
+  useEffect(() => {
+    workerRef.current?.postMessage({
+      type: "SET_WATCHES",
+      watches,
+    } satisfies WorkerCommand);
+  }, [watches]);
+
+  const showDebugPanels = () => {
     const api = dockviewApiRef.current;
     if (!api) return;
-    const existing = api.getPanel("registers");
-    if (existing) {
-      existing.api.setActive();
-      return;
+
+    if (!api.getPanel("registers")) {
+      api.addPanel({
+        id: "registers",
+        component: "registersPanel",
+        title: "Registers",
+        position: { direction: "right" },
+        initialWidth: 360,
+      });
     }
-    api.addPanel({
-      id: "registers",
-      component: "registersPanel",
-      title: "Registers",
-      position: { direction: "right" },
-      initialWidth: 340,
-    });
+    if (!api.getPanel("memory")) {
+      api.addPanel({
+        id: "memory",
+        component: "memoryPanel",
+        title: "Memory & Watch",
+        position: { referencePanel: "registers", direction: "below" },
+      });
+    }
   };
 
-  const sendCommand = (type: Exclude<WorkerCommand["type"], "SET_BREAKPOINTS">) => {
+  const sendCommand = (
+    type: Exclude<WorkerCommand["type"], "SET_BREAKPOINTS" | "SET_WATCHES">
+  ) => {
     if (type === "BUILD") {
       appendLog("Building...");
       workerRef.current?.postMessage({ type: "BUILD", source: code } satisfies WorkerCommand);
       return;
     }
     if (type === "BUILD_AND_RUN") {
-      hideRegistersPanel();
+      hideDebugPanels();
       setStdout("");
       setCurrentLine(null);
       setIsRunning(true);
@@ -492,7 +847,7 @@ export default function App() {
         setCode(prepared.source);
         setBreakpoints(prepared.breakpoints);
       }
-      showRegistersPanel();
+      showDebugPanels();
       setStdout("");
       appendLog("Starting debug session...");
       workerRef.current?.postMessage({
@@ -500,6 +855,7 @@ export default function App() {
         source: prepared.source,
         stdin,
         breakpoints: prepared.breakpoints,
+        watches,
       } satisfies WorkerCommand);
       return;
     }
@@ -518,7 +874,7 @@ export default function App() {
 
   const handleStop = () => {
     spawnWorker();
-    hideRegistersPanel();
+    hideDebugPanels();
     setIsRunning(false);
     setIsDone(true);
     setCurrentLine(null);
@@ -700,6 +1056,13 @@ export default function App() {
             setCode,
             onEditorMount: handleEditorMount,
             registers,
+            stack,
+            symbols,
+            watches,
+            watchValues,
+            addWatch,
+            updateWatch,
+            removeWatch,
             logs,
             clearLogs,
             stdin,
