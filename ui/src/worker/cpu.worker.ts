@@ -4,8 +4,7 @@ import { CpuEmulator } from "../engine/emulator";
 import { buildLineToAddressMap, parseListing } from "../engine/listing";
 import { parseMapFile, resolveEntryAndBounds } from "../engine/mapParser";
 import {
-  formatMemoryBytes,
-  resolveWatchAddress,
+  evaluateWatchRequest,
   type SymbolEntry,
   type WatchRequest,
   type WatchValue,
@@ -25,54 +24,11 @@ function postResponse(message: WorkerResponse): void {
 
 function evaluateWatches(registers: Record<string, string>): WatchValue[] {
   if (!emulator.isReady()) return [];
-
-  return watchRequests.map((req) => {
-    const addr = resolveWatchAddress(req.expr, symbolMap, registers);
-    if (addr === null) {
-      return {
-        id: req.id,
-        expr: req.expr,
-        address: null,
-        value: "",
-        error: "Unknown symbol or address",
-      };
-    }
-
-    const addrHex = "0x" + addr.toString(16);
-    try {
-      if (req.format === "ascii") {
-        // Read up to 64 bytes one-by-one until NUL so we never cross unmapped pages
-        const buf: number[] = [];
-        for (let i = 0; i < 64; i++) {
-          const byte = emulator.readMemory(addr + i, 1)[0]!;
-          buf.push(byte);
-          if (byte === 0) break;
-        }
-        return {
-          id: req.id,
-          expr: req.expr,
-          address: addrHex,
-          value: formatMemoryBytes(new Uint8Array(buf), req.size, "ascii"),
-        };
-      }
-
-      const bytes = emulator.readMemory(addr, req.size);
-      return {
-        id: req.id,
-        expr: req.expr,
-        address: addrHex,
-        value: formatMemoryBytes(bytes, req.size, req.format),
-      };
-    } catch {
-      return {
-        id: req.id,
-        expr: req.expr,
-        address: addrHex,
-        value: "",
-        error: "Unmapped memory",
-      };
-    }
-  });
+  const readMemory = (addr: number, length: number) =>
+    emulator.readMemory(addr, length);
+  return watchRequests.map((req) =>
+    evaluateWatchRequest(req, symbolMap, registers, readMemory)
+  );
 }
 
 function broadcastState(done: boolean, hitBreakpoint = false): void {

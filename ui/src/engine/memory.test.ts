@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CpuEmulator } from "./emulator.ts";
-import { formatMemoryBytes, resolveWatchAddress } from "./memory.ts";
+import {
+  evaluateWatchRequest,
+  formatMemoryBytes,
+  resolveWatchAddress,
+} from "./memory.ts";
 
 test("resolveWatchAddress resolves symbols, brackets, offsets, hex, and registers", () => {
   const symbols = { bonus: 0x100060, msg_dec: 0x100050 };
@@ -17,17 +21,98 @@ test("resolveWatchAddress resolves symbols, brackets, offsets, hex, and register
   assert.equal(resolveWatchAddress("nonexistent", symbols, regs), null);
 });
 
-test("formatMemoryBytes formats signed, unsigned, hex, and ASCII values", () => {
-  assert.equal(formatMemoryBytes(new Uint8Array([0xff]), 1, "dec"), "-1");
-  assert.equal(formatMemoryBytes(new Uint8Array([0xff]), 1, "udec"), "255");
+test("formatMemoryBytes formats Smart, Hex, Bin, Char, Int, UInt, and Float", () => {
+  assert.equal(formatMemoryBytes(new Uint8Array([0xff]), 1, "int"), "-1");
+  assert.equal(formatMemoryBytes(new Uint8Array([0xff]), 1, "uint"), "255");
   assert.equal(formatMemoryBytes(new Uint8Array([0xff]), 1, "hex"), "0xff");
-
-  const u32 = new Uint8Array([0x2a, 0x00, 0x00, 0x00]);
-  assert.equal(formatMemoryBytes(u32, 4, "dec"), "42");
-  assert.equal(formatMemoryBytes(u32, 4, "hex"), "0x0000002a");
+  assert.equal(formatMemoryBytes(new Uint8Array([0x0a]), 1, "bin"), "0b00001010");
+  assert.equal(formatMemoryBytes(new Uint8Array([0x41]), 1, "char"), "'A'");
 
   const str = new Uint8Array([0x48, 0x69, 0x21, 0x00, 0x58]);
-  assert.equal(formatMemoryBytes(str, 1, "ascii"), '"Hi!"');
+  assert.equal(formatMemoryBytes(str, 1, "smart"), '"Hi!"');
+  assert.equal(formatMemoryBytes(str, 1, "char", 3), '"Hi!"');
+
+  // IEEE-754 float32 (3.5) and float64 (-2.25)
+  const f32 = new Uint8Array(4);
+  new DataView(f32.buffer).setFloat32(0, 3.5, true);
+  assert.equal(formatMemoryBytes(f32, 4, "float"), "3.5");
+
+  const f64 = new Uint8Array(8);
+  new DataView(f64.buffer).setFloat64(0, -2.25, true);
+  assert.equal(formatMemoryBytes(f64, 8, "float"), "-2.25");
+
+  // Array formatting (3 consecutive 2-byte words: 10, -5, 256)
+  const arr = new Uint8Array([0x0a, 0x00, 0xfb, 0xff, 0x00, 0x01]);
+  assert.equal(formatMemoryBytes(arr, 2, "int", 3), "[10, -5, 256]");
+  assert.equal(formatMemoryBytes(arr, 2, "hex", 3), "[0x000a, 0xfffb, 0x0100]");
+});
+
+test("evaluateWatchRequest distinguishes isAddress true vs false and errors on non-addresses", () => {
+  // 0x100060 (`bonus`) holds scalar 42 (NOT an address)
+  // 0x100068 (`ptr`)   holds 0x100060  (IS a valid address pointing to `bonus`)
+  const bonusBytes = new Uint8Array(8);
+  new DataView(bonusBytes.buffer).setBigUint64(0, 42n, true);
+  const ptrBytes = new Uint8Array(8);
+  new DataView(ptrBytes.buffer).setBigUint64(0, 0x100060n, true);
+
+  const ram = new Map<number, Uint8Array>([
+    [0x100060, bonusBytes],
+    [0x100068, ptrBytes],
+  ]);
+  const readMem = (addr: number, len: number) => {
+    const data = ram.get(addr);
+    if (!data || data.length < len) throw new Error("unmapped");
+    return data.subarray(0, len);
+  };
+  const symbols = { bonus: 0x100060, ptr: 0x100068 };
+  const regs = { RAX: "0x0000000000100060", RBX: "0x000000000000002a" };
+
+  // isAddress = false -> shows RAX's own value
+  const regDirect = evaluateWatchRequest(
+    { id: "1", expr: "rax", size: 8, format: "hex", arraySize: 1, isAddress: false },
+    symbols,
+    regs,
+    readMem
+  );
+  assert.equal(regDirect.value, "0x0000000000100060");
+
+  // isAddress = true on RAX (0x100060) -> dereferences memory at [0x100060] -> 42
+  const regDeref = evaluateWatchRequest(
+    { id: "2", expr: "rax", size: 4, format: "int", arraySize: 1, isAddress: true },
+    symbols,
+    regs,
+    readMem
+  );
+  assert.equal(regDeref.value, "42");
+  assert.equal(regDeref.address, "0x100060");
+
+  // isAddress = true on RBX (42, not an address) -> errors out
+  const badRegDeref = evaluateWatchRequest(
+    { id: "3", expr: "rbx", size: 4, format: "int", arraySize: 1, isAddress: true },
+    symbols,
+    regs,
+    readMem
+  );
+  assert.equal(badRegDeref.error, "Not a valid address");
+
+  // isAddress = true on `bonus` (holds 42, not an address) -> errors out
+  const badSymDeref = evaluateWatchRequest(
+    { id: "4", expr: "bonus", size: 8, format: "int", arraySize: 1, isAddress: true },
+    symbols,
+    regs,
+    readMem
+  );
+  assert.equal(badSymDeref.error, "Not a valid address");
+
+  // isAddress = true on `ptr` (holds 0x100060 -> `bonus`) -> dereferences to 42
+  const goodPtrDeref = evaluateWatchRequest(
+    { id: "5", expr: "ptr", size: 8, format: "int", arraySize: 1, isAddress: true },
+    symbols,
+    regs,
+    readMem
+  );
+  assert.equal(goodPtrDeref.value, "42");
+  assert.equal(goodPtrDeref.address, "0x100060");
 });
 
 test("CpuEmulator.readStack reflects pushed values live", async () => {

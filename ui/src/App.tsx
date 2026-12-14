@@ -8,8 +8,6 @@ import {
 import "dockview-react/dist/styles/dockview.css";
 import type { WorkerCommand, WorkerResponse } from "./engine/constants";
 import type {
-  StackSlot,
-  SymbolEntry,
   WatchFormat,
   WatchRequest,
   WatchSize,
@@ -99,12 +97,19 @@ interface CpuContextValue {
   setCode: (code: string) => void;
   onEditorMount: OnMount;
   registers: Record<string, string>;
-  stack: StackSlot[];
-  symbols: SymbolEntry[];
   watches: WatchRequest[];
   watchValues: WatchValue[];
-  addWatch: (expr: string, size: WatchSize, format: WatchFormat) => void;
-  updateWatch: (id: string, patch: Partial<Pick<WatchRequest, "size" | "format">>) => void;
+  addWatch: (
+    expr: string,
+    size: WatchSize,
+    format: WatchFormat,
+    arraySize?: number,
+    isAddress?: boolean
+  ) => void;
+  updateWatch: (
+    id: string,
+    patch: Partial<Pick<WatchRequest, "size" | "format" | "arraySize" | "isAddress">>
+  ) => void;
   removeWatch: (id: string) => void;
   logs: LogEntry[];
   clearLogs: () => void;
@@ -304,8 +309,6 @@ function ConsolePanel() {
 
 function MemoryPanel() {
   const {
-    stack,
-    symbols,
     watches,
     watchValues,
     addWatch,
@@ -313,8 +316,10 @@ function MemoryPanel() {
     removeWatch,
   } = useCpuContext();
   const [exprInput, setExprInput] = useState("");
-  const [sizeInput, setSizeInput] = useState<WatchSize>(8);
-  const [formatInput, setFormatInput] = useState<WatchFormat>("dec");
+  const [sizeInput, setSizeInput] = useState<WatchSize>(4);
+  const [formatInput, setFormatInput] = useState<WatchFormat>("smart");
+  const [arraySizeInput, setArraySizeInput] = useState<string>("");
+  const [isAddressInput, setIsAddressInput] = useState<boolean>(false);
 
   const prevWatchRef = useRef<Record<string, string>>({});
   const prevWatchMap = prevWatchRef.current;
@@ -324,26 +329,15 @@ function MemoryPanel() {
     prevWatchRef.current = next;
   }, [watchValues]);
 
-  const prevStackRef = useRef<Record<string, string>>({});
-  const prevStackMap = prevStackRef.current;
-  useEffect(() => {
-    const next: Record<string, string> = {};
-    for (const s of stack) next[s.address] = s.hex;
-    prevStackRef.current = next;
-  }, [stack]);
-
   const watchValueById = new Map(watchValues.map((w) => [w.id, w]));
 
   const handleAdd = () => {
     const trimmed = exprInput.trim();
     if (!trimmed) return;
-    addWatch(trimmed, sizeInput, formatInput);
+    const parsedArraySize = Math.max(1, parseInt(arraySizeInput, 10) || 1);
+    addWatch(trimmed, sizeInput, formatInput, parsedArraySize, isAddressInput);
     setExprInput("");
-  };
-
-  const quickAddSymbol = (sym: SymbolEntry) => {
-    const looksLikeString = /msg|str|buf|name|text|prompt/i.test(sym.name);
-    addWatch(sym.name, looksLikeString ? 1 : 8, looksLikeString ? "ascii" : "dec");
+    setArraySizeInput("");
   };
 
   return (
@@ -358,14 +352,21 @@ function MemoryPanel() {
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
-        gap: "12px",
+        gap: "10px",
       }}
     >
       <div>
-        <div style={{ color: "#9ca3af", fontWeight: "bold", marginBottom: "6px" }}>
-          Watch Variables / Memory
-        </div>
-        <div style={{ display: "flex", gap: "4px", marginBottom: "6px" }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "4px",
+            marginBottom: "8px",
+            fontSize: "11px",
+            color: "#9ca3af",
+          }}
+        >
           <input
             type="text"
             value={exprInput}
@@ -373,39 +374,23 @@ function MemoryPanel() {
             onKeyDown={(e) => {
               if (e.key === "Enter") handleAdd();
             }}
-            placeholder="bonus, msg_dec, rsp+8, 0x100060"
+            placeholder="Variable or expression"
             style={{
-              flex: 1,
-              minWidth: 0,
+              flex: "1 1 120px",
+              minWidth: "100px",
               background: "#0b1120",
               color: "#e5e7eb",
               border: "1px solid #334155",
               borderRadius: "4px",
-              padding: "4px 6px",
+              padding: "3px 6px",
               fontFamily: "monospace",
               fontSize: "12px",
             }}
           />
           <select
-            value={sizeInput}
-            onChange={(e) => setSizeInput(Number(e.target.value) as WatchSize)}
-            style={{
-              background: "#0b1120",
-              color: "#e5e7eb",
-              border: "1px solid #334155",
-              borderRadius: "4px",
-              padding: "2px 4px",
-              fontSize: "11px",
-            }}
-          >
-            <option value={1}>1B</option>
-            <option value={2}>2B</option>
-            <option value={4}>4B</option>
-            <option value={8}>8B</option>
-          </select>
-          <select
             value={formatInput}
             onChange={(e) => setFormatInput(e.target.value as WatchFormat)}
+            title="Kind"
             style={{
               background: "#0b1120",
               color: "#e5e7eb",
@@ -415,46 +400,75 @@ function MemoryPanel() {
               fontSize: "11px",
             }}
           >
-            <option value="dec">Dec</option>
-            <option value="udec">UDec</option>
+            <option value="smart">Smart</option>
             <option value="hex">Hex</option>
-            <option value="ascii">ASCII</option>
+            <option value="bin">Bin</option>
+            <option value="char">Char</option>
+            <option value="int">Int</option>
+            <option value="uint">UInt</option>
+            <option value="float">Float</option>
           </select>
+          <select
+            value={sizeInput}
+            onChange={(e) => setSizeInput(Number(e.target.value) as WatchSize)}
+            title="Size"
+            style={{
+              background: "#0b1120",
+              color: "#e5e7eb",
+              border: "1px solid #334155",
+              borderRadius: "4px",
+              padding: "2px 4px",
+              fontSize: "11px",
+            }}
+          >
+            <option value={4}>d</option>
+            <option value={2}>w</option>
+            <option value={1}>b</option>
+            <option value={8}>q</option>
+          </select>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={arraySizeInput}
+            onChange={(e) => setArraySizeInput(e.target.value.replace(/\D/g, ""))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleAdd();
+            }}
+            placeholder="Array size"
+            title="Array size"
+            style={{
+              width: "72px",
+              background: "#0b1120",
+              color: "#e5e7eb",
+              border: "1px solid #334155",
+              borderRadius: "4px",
+              padding: "2px 4px",
+              fontSize: "11px",
+            }}
+          />
+          <label
+            style={{ display: "inline-flex", alignItems: "center", gap: "2px", cursor: "pointer" }}
+            title="Check to dereference expression as a memory address"
+          >
+            <input
+              type="checkbox"
+              checked={isAddressInput}
+              onChange={(e) => setIsAddressInput(e.target.checked)}
+            />
+            Addr
+          </label>
           <button onClick={handleAdd} style={{ padding: "2px 8px", fontSize: "11px" }}>
             Add
           </button>
         </div>
 
-        {symbols.length > 0 && (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginBottom: "8px" }}>
-            {symbols.map((sym) => (
-              <button
-                key={sym.name}
-                onClick={() => quickAddSymbol(sym)}
-                title={`${sym.section} @ ${sym.address} — click to watch`}
-                style={{
-                  fontSize: "11px",
-                  padding: "1px 6px",
-                  background: "#1e293b",
-                  color: "#93c5fd",
-                  border: "1px solid #334155",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                }}
-              >
-                + {sym.name}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {watches.length > 0 ? (
+        {watches.length > 0 && (
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
             <thead>
               <tr style={{ borderBottom: "1px solid #374151", textAlign: "left", color: "#9ca3af" }}>
-                <th style={{ paddingBottom: "4px" }}>Expr</th>
+                <th style={{ paddingBottom: "4px", paddingRight: "6px" }}>Variable / Expr</th>
+                <th style={{ paddingBottom: "4px", paddingRight: "6px" }}>Value</th>
                 <th style={{ paddingBottom: "4px" }}>Type</th>
-                <th style={{ paddingBottom: "4px" }}>Value</th>
                 <th />
               </tr>
             </thead>
@@ -471,61 +485,113 @@ function MemoryPanel() {
                     key={req.id}
                     style={{
                       borderBottom: "1px solid #1f2937",
+                      verticalAlign: "top",
                       color: changed ? "#fde047" : undefined,
                     }}
                   >
                     <td
-                      style={{ padding: "4px 6px 4px 0", fontWeight: "bold", color: "#60a5fa" }}
+                      style={{ padding: "5px 6px 5px 0", fontWeight: "bold", color: "#60a5fa" }}
                       title={res?.address ?? undefined}
                     >
                       {req.expr}
                     </td>
-                    <td style={{ paddingRight: "6px", whiteSpace: "nowrap" }}>
-                      {req.format !== "ascii" && (
-                        <select
-                          value={req.size}
-                          onChange={(e) =>
-                            updateWatch(req.id, { size: Number(e.target.value) as WatchSize })
-                          }
-                          style={{
-                            background: "transparent",
-                            color: "#9ca3af",
-                            border: "none",
-                            fontSize: "11px",
-                          }}
-                        >
-                          <option value={1} style={{ background: "#0f172a" }}>1B</option>
-                          <option value={2} style={{ background: "#0f172a" }}>2B</option>
-                          <option value={4} style={{ background: "#0f172a" }}>4B</option>
-                          <option value={8} style={{ background: "#0f172a" }}>8B</option>
-                        </select>
-                      )}
-                      <select
-                        value={req.format}
-                        onChange={(e) =>
-                          updateWatch(req.id, { format: e.target.value as WatchFormat })
-                        }
-                        style={{
-                          background: "transparent",
-                          color: "#9ca3af",
-                          border: "none",
-                          fontSize: "11px",
-                        }}
-                      >
-                        <option value="dec" style={{ background: "#0f172a" }}>Dec</option>
-                        <option value="udec" style={{ background: "#0f172a" }}>UDec</option>
-                        <option value="hex" style={{ background: "#0f172a" }}>Hex</option>
-                        <option value="ascii" style={{ background: "#0f172a" }}>ASCII</option>
-                      </select>
-                    </td>
-                    <td style={{ wordBreak: "break-all" }}>
+                    <td style={{ padding: "5px 6px 5px 0", wordBreak: "break-all" }}>
                       {res?.error ? (
                         <span style={{ color: "#f87171" }}>{res.error}</span>
                       ) : (
                         res?.value ?? "—"
                       )}
                     </td>
-                    <td style={{ textAlign: "right" }}>
+                    <td style={{ padding: "4px 4px 4px 0" }}>
+                      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px" }}>
+                        <select
+                          value={req.format}
+                          onChange={(e) =>
+                            updateWatch(req.id, { format: e.target.value as WatchFormat })
+                          }
+                          title="Kind"
+                          style={{
+                            background: "#0b1120",
+                            color: "#cbd5e1",
+                            border: "1px solid #334155",
+                            borderRadius: "3px",
+                            fontSize: "11px",
+                            padding: "1px 2px",
+                          }}
+                        >
+                          <option value="smart">Smart</option>
+                          <option value="hex">Hex</option>
+                          <option value="bin">Bin</option>
+                          <option value="char">Char</option>
+                          <option value="int">Int</option>
+                          <option value="uint">UInt</option>
+                          <option value="float">Float</option>
+                        </select>
+                        <select
+                          value={req.size}
+                          onChange={(e) =>
+                            updateWatch(req.id, { size: Number(e.target.value) as WatchSize })
+                          }
+                          title="Size"
+                          style={{
+                            background: "#0b1120",
+                            color: "#cbd5e1",
+                            border: "1px solid #334155",
+                            borderRadius: "3px",
+                            fontSize: "11px",
+                            padding: "1px 2px",
+                          }}
+                        >
+                          <option value={4}>d</option>
+                          <option value={2}>w</option>
+                          <option value={1}>b</option>
+                          <option value={8}>q</option>
+                        </select>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={req.arraySize > 1 ? String(req.arraySize) : ""}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D/g, "");
+                            updateWatch(req.id, {
+                              arraySize: Math.max(1, parseInt(digits, 10) || 1),
+                            });
+                          }}
+                          placeholder="Array size"
+                          title="Array size"
+                          style={{
+                            width: "68px",
+                            background: "#0b1120",
+                            color: "#cbd5e1",
+                            border: "1px solid #334155",
+                            borderRadius: "3px",
+                            fontSize: "11px",
+                            padding: "1px 3px",
+                          }}
+                        />
+                        <label
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "2px",
+                            fontSize: "11px",
+                            color: "#9ca3af",
+                            cursor: "pointer",
+                          }}
+                          title="Treat expression as memory address"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={req.isAddress}
+                            onChange={(e) =>
+                              updateWatch(req.id, { isAddress: e.target.checked })
+                            }
+                          />
+                          Addr
+                        </label>
+                      </div>
+                    </td>
+                    <td style={{ textAlign: "right", paddingTop: "4px" }}>
                       <button
                         onClick={() => removeWatch(req.id)}
                         title="Remove watch"
@@ -545,49 +611,7 @@ function MemoryPanel() {
               })}
             </tbody>
           </table>
-        ) : (
-          <div style={{ color: "#64748b", fontSize: "11px" }}>
-            Click a variable chip above or enter an expression to inspect memory.
-          </div>
         )}
-      </div>
-
-      <div>
-        <div style={{ color: "#9ca3af", fontWeight: "bold", marginBottom: "6px" }}>
-          Stack (RSP)
-        </div>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-          <thead>
-            <tr style={{ borderBottom: "1px solid #374151", textAlign: "left", color: "#9ca3af" }}>
-              <th style={{ paddingBottom: "4px" }}>Slot</th>
-              <th style={{ paddingBottom: "4px" }}>Addr</th>
-              <th style={{ paddingBottom: "4px" }}>Hex</th>
-            </tr>
-          </thead>
-          <tbody>
-            {stack.map((slot) => {
-              const changed =
-                prevStackMap[slot.address] !== undefined &&
-                prevStackMap[slot.address] !== slot.hex;
-              return (
-                <tr
-                  key={slot.address}
-                  style={{
-                    borderBottom: "1px solid #1f2937",
-                    color: changed ? "#fde047" : undefined,
-                  }}
-                  title={`Decimal: ${slot.dec}`}
-                >
-                  <td style={{ padding: "3px 6px 3px 0", color: "#4ec9b0", fontWeight: "bold" }}>
-                    {slot.offsetLabel}
-                  </td>
-                  <td style={{ paddingRight: "6px", color: "#94a3b8" }}>{slot.address}</td>
-                  <td>{slot.hex}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
       </div>
     </div>
   );
@@ -614,8 +638,6 @@ export default function App() {
   const [stdin, setStdin] = useState("15\n");
   const [stdout, setStdout] = useState("");
   const [registers, setRegisters] = useState<Record<string, string>>({});
-  const [stack, setStack] = useState<StackSlot[]>([]);
-  const [symbols, setSymbols] = useState<SymbolEntry[]>([]);
   const [watches, setWatches] = useState<WatchRequest[]>([]);
   const [watchValues, setWatchValues] = useState<WatchValue[]>([]);
   const [currentLine, setCurrentLine] = useState<number | null>(null);
@@ -642,15 +664,27 @@ export default function App() {
   }, []);
 
   const addWatch = useCallback(
-    (expr: string, size: WatchSize, format: WatchFormat) => {
+    (
+      expr: string,
+      size: WatchSize,
+      format: WatchFormat,
+      arraySize = 1,
+      isAddress = false
+    ) => {
       const id = `w-${watchIdRef.current++}`;
-      setWatches((prev) => [...prev, { id, expr, size, format }]);
+      setWatches((prev) => [
+        ...prev,
+        { id, expr, size, format, arraySize, isAddress },
+      ]);
     },
     []
   );
 
   const updateWatch = useCallback(
-    (id: string, patch: Partial<Pick<WatchRequest, "size" | "format">>) => {
+    (
+      id: string,
+      patch: Partial<Pick<WatchRequest, "size" | "format" | "arraySize" | "isAddress">>
+    ) => {
       setWatches((prev) =>
         prev.map((w) => (w.id === id ? { ...w, ...patch } : w))
       );
@@ -693,8 +727,6 @@ export default function App() {
         appendLog(`Build succeeded (${msg.byteCount} bytes).`);
       } else if (msg.type === "STATE") {
         setRegisters(msg.registers);
-        setStack(msg.stack);
-        setSymbols(msg.symbols);
         setWatchValues(msg.watchValues);
         setCurrentLine(msg.currentLine);
         setIsDone(msg.done);
@@ -801,13 +833,16 @@ export default function App() {
     const api = dockviewApiRef.current;
     if (!api) return;
 
-    if (!api.getPanel("registers")) {
-      api.addPanel({
+    const debugWidth = Math.max(480, Math.round(api.width * 0.38));
+
+    let registersPanel = api.getPanel("registers");
+    if (!registersPanel) {
+      registersPanel = api.addPanel({
         id: "registers",
         component: "registersPanel",
         title: "Registers",
         position: { direction: "right" },
-        initialWidth: 360,
+        initialWidth: debugWidth,
       });
     }
     if (!api.getPanel("memory")) {
@@ -818,6 +853,7 @@ export default function App() {
         position: { referencePanel: "registers", direction: "below" },
       });
     }
+    registersPanel.group.api.setSize({ width: debugWidth });
   };
 
   const sendCommand = (
@@ -1056,8 +1092,6 @@ export default function App() {
             setCode,
             onEditorMount: handleEditorMount,
             registers,
-            stack,
-            symbols,
             watches,
             watchValues,
             addWatch,
