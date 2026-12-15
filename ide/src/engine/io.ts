@@ -1,6 +1,6 @@
 /**
  * WebSASM Virtual I/O Trap ABI (host-side implementation).
- * Keep these opcodes strictly in sync with `ui/src/engine/macros/io64.inc`.
+ * Keep these opcodes strictly in sync with `ide/src/engine/macros/io64.inc`.
  */
 export const WEBSASM_INT_IO = 0x80;
 export const MAX_STRING_LENGTH = 65_536;

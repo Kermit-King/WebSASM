@@ -3,7 +3,7 @@
 ; ============================================================================
 ; Written from scratch for WebSASM's browser-based Unicorn CPU emulator.
 ; Macros invoke a custom software interrupt (`int 0x80`) handled by Unicorn's
-; `HOOK_INTR` in `ui/src/engine/io.ts`.
+; `HOOK_INTR` in `ide/src/engine/io.ts`.
 ;
 ; Virtual I/O Trap ABI:
 ;   Interrupt vector : 0x80
