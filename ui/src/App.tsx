@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import Editor, { type OnMount } from "@monaco-editor/react";
+import Editor from "@monaco-editor/react";
 import {
   DockviewReact,
   type DockviewReadyEvent,
@@ -18,6 +18,92 @@ import {
   registerNasmLanguage,
   WEBSASM_THEME_ID,
 } from "./editor/nasmLanguage";
+import fileIcon from "./assets/icons/file.png";
+import openIcon from "./assets/icons/open.png";
+import exportIcon from "./assets/icons/export.png";
+import undoIcon from "./assets/icons/undo.png";
+import redoIcon from "./assets/icons/redo.png";
+import cutIcon from "./assets/icons/cut.png";
+import copyIcon from "./assets/icons/copy.png";
+import pasteIcon from "./assets/icons/paste.png";
+import buildIcon from "./assets/icons/build.png";
+import buildRunIcon from "./assets/icons/build_run.png";
+import debugIcon from "./assets/icons/debug.png";
+import continueIcon from "./assets/icons/continue.png";
+import stepOverIcon from "./assets/icons/step_on.png";
+import stepIntoIcon from "./assets/icons/step_in.png";
+import stopIcon from "./assets/icons/stop.png";
+
+const NEW_FILE_TEMPLATE = `%include "io64.inc"
+
+section .text
+global CMAIN
+CMAIN:
+    ; start coding here
+    xor rax, rax
+    ret
+`;
+
+interface EditorTab {
+  id: string;
+  fileName: string;
+  code: string;
+  breakpoints: number[];
+}
+
+const STORAGE_KEYS = {
+  tabs: "websasm.tabs",
+  activeTabId: "websasm.activeTabId",
+  fileName: "websasm.fileName",
+  code: "websasm.code",
+  stdin: "websasm.stdin",
+} as const;
+
+function readStorage(key: string, fallback: string): string {
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+function loadInitialTabs(): EditorTab[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.tabs);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((t: any, idx: number) => ({
+          id: typeof t.id === "string" && t.id.startsWith("editor-") ? t.id : `editor-${idx + 1}`,
+          fileName: typeof t.fileName === "string" ? t.fileName : `main-${idx + 1}.asm`,
+          code: typeof t.code === "string" ? t.code : NEW_FILE_TEMPLATE,
+          breakpoints: Array.isArray(t.breakpoints) ? t.breakpoints.filter((n: unknown) => typeof n === "number") : [],
+        }));
+      }
+    }
+  } catch {
+    // Fall through to legacy/default single tab
+  }
+
+  const legacyCode = readStorage(STORAGE_KEYS.code, STARTER_CODE);
+  const legacyName = readStorage(STORAGE_KEYS.fileName, "main.asm");
+  return [
+    {
+      id: "editor-1",
+      fileName: legacyName,
+      code: legacyCode,
+      breakpoints: [],
+    },
+  ];
+}
 
 const STARTER_CODE = `%include "io64.inc"
 
@@ -93,9 +179,9 @@ function ensureDebugPrologue(
 }
 
 interface CpuContextValue {
-  code: string;
-  setCode: (code: string) => void;
-  onEditorMount: OnMount;
+  tabs: EditorTab[];
+  updateTabCode: (tabId: string, code: string) => void;
+  registerTabEditor: (tabId: string, editor: any, monaco: any) => void;
   registers: Record<string, string>;
   watches: WatchRequest[];
   watchValues: WatchValue[];
@@ -126,17 +212,23 @@ function useCpuContext(): CpuContextValue {
   return ctx;
 }
 
-function EditorPanel() {
-  const { code, setCode, onEditorMount } = useCpuContext();
+function EditorPanel(props: IDockviewPanelProps<{ tabId?: string }>) {
+  const { tabs, updateTabCode, registerTabEditor } = useCpuContext();
+  const tabId = props.params?.tabId ?? props.api.id;
+  const tab = tabs.find((t) => t.id === tabId);
+
+  if (!tab) return null;
+
   return (
     <Editor
       height="100%"
+      path={tab.id}
       defaultLanguage={NASM_LANGUAGE_ID}
       theme={WEBSASM_THEME_ID}
       beforeMount={registerNasmLanguage}
-      value={code}
-      onMount={onEditorMount}
-      onChange={(val) => setCode(val ?? "")}
+      value={tab.code}
+      onMount={(editor, monaco) => registerTabEditor(tab.id, editor, monaco)}
+      onChange={(val) => updateTabCode(tab.id, val ?? "")}
       options={{
         minimap: { enabled: false },
         fontSize: 14,
@@ -628,20 +720,42 @@ const dockviewComponents = {
 export default function App() {
   const workerRef = useRef<Worker | null>(null);
   const dockviewApiRef = useRef<DockviewReadyEvent["api"] | null>(null);
-  const editorRef = useRef<any>(null);
-  const decorationsRef = useRef<any>(null);
-  const breakpointDecorationsRef = useRef<any>(null);
+  const editorsMapRef = useRef<Map<string, any>>(new Map());
+  const activeDecorationsMapRef = useRef<Map<string, any>>(new Map());
+  const bpDecorationsMapRef = useRef<Map<string, any>>(new Map());
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const initialTabsRef = useRef<EditorTab[] | null>(null);
+  if (initialTabsRef.current === null) {
+    initialTabsRef.current = loadInitialTabs();
+  }
+  const initialTabs = initialTabsRef.current;
 
   const logIdRef = useRef(1);
   const watchIdRef = useRef(1);
-  const [code, setCode] = useState(STARTER_CODE);
-  const [stdin, setStdin] = useState("15\n");
+  const nextTabNumRef = useRef(
+    Math.max(
+      1,
+      ...initialTabs.map((t) => parseInt(t.id.replace("editor-", ""), 10) || 1)
+    ) + 1
+  );
+
+  const [tabs, setTabs] = useState<EditorTab[]>(initialTabs);
+  const [activeTabId, setActiveTabId] = useState<string>(() => {
+    const savedActive = readStorage(STORAGE_KEYS.activeTabId, "");
+    return initialTabs.some((t) => t.id === savedActive)
+      ? savedActive
+      : (initialTabs[0]?.id ?? "editor-1");
+  });
+  const [debugTabId, setDebugTabId] = useState<string | null>(null);
+  const [stdin, setStdin] = useState(() =>
+    readStorage(STORAGE_KEYS.stdin, "15\n")
+  );
   const [stdout, setStdout] = useState("");
   const [registers, setRegisters] = useState<Record<string, string>>({});
   const [watches, setWatches] = useState<WatchRequest[]>([]);
   const [watchValues, setWatchValues] = useState<WatchValue[]>([]);
   const [currentLine, setCurrentLine] = useState<number | null>(null);
-  const [breakpoints, setBreakpoints] = useState<number[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>(() => [
     {
       id: 0,
@@ -652,6 +766,16 @@ export default function App() {
   ]);
   const [isDone, setIsDone] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+
+  const updateTabCode = useCallback((tabId: string, nextCode: string) => {
+    setTabs((prev) =>
+      prev.map((t) => (t.id === tabId ? { ...t, code: nextCode } : t))
+    );
+  }, []);
 
   const appendLog = useCallback((message: string, isError = false) => {
     const id = logIdRef.current++;
@@ -761,51 +885,49 @@ export default function App() {
     };
   }, [spawnWorker]);
 
-  // Highlight the current executing line in Monaco Editor
+  // Highlight the current executing line in the tab currently being debugged
   useEffect(() => {
-    const editor = editorRef.current;
+    for (const [tabId, editor] of editorsMapRef.current.entries()) {
+      let collection = activeDecorationsMapRef.current.get(tabId);
+      if (!collection) {
+        collection = editor.createDecorationsCollection([]);
+        activeDecorationsMapRef.current.set(tabId, collection);
+      }
+
+      if (tabId === debugTabId && currentLine && !isDone) {
+        collection.set([
+          {
+            range: {
+              startLineNumber: currentLine,
+              startColumn: 1,
+              endLineNumber: currentLine,
+              endColumn: 1,
+            },
+            options: {
+              isWholeLine: true,
+              className: "active-instruction-line",
+            },
+          },
+        ]);
+      } else {
+        collection.clear();
+      }
+    }
+  }, [currentLine, isDone, debugTabId]);
+
+  // Render per-tab breakpoint dots and sync active/debug tab's breakpoints with worker
+  const renderTabBreakpoints = useCallback((tabId: string, lines: number[]) => {
+    const editor = editorsMapRef.current.get(tabId);
     if (!editor) return;
 
-    if (!decorationsRef.current) {
-      decorationsRef.current = editor.createDecorationsCollection([]);
+    let collection = bpDecorationsMapRef.current.get(tabId);
+    if (!collection) {
+      collection = editor.createDecorationsCollection([]);
+      bpDecorationsMapRef.current.set(tabId, collection);
     }
 
-    if (currentLine && !isDone) {
-      decorationsRef.current.set([
-        {
-          range: {
-            startLineNumber: currentLine,
-            startColumn: 1,
-            endLineNumber: currentLine,
-            endColumn: 1,
-          },
-          options: {
-            isWholeLine: true,
-            className: "active-instruction-line",
-          },
-        },
-      ]);
-    } else {
-      decorationsRef.current.clear();
-    }
-  }, [currentLine, isDone]);
-
-  // Render breakpoint dots in Monaco's glyph margin and sync with worker
-  useEffect(() => {
-    workerRef.current?.postMessage({
-      type: "SET_BREAKPOINTS",
-      lines: breakpoints,
-    } satisfies WorkerCommand);
-
-    const editor = editorRef.current;
-    if (!editor) return;
-
-    if (!breakpointDecorationsRef.current) {
-      breakpointDecorationsRef.current = editor.createDecorationsCollection([]);
-    }
-
-    breakpointDecorationsRef.current.set(
-      breakpoints.map((line) => ({
+    collection.set(
+      lines.map((line) => ({
         range: {
           startLineNumber: line,
           startColumn: 1,
@@ -819,7 +941,20 @@ export default function App() {
         },
       }))
     );
-  }, [breakpoints]);
+  }, []);
+
+  useEffect(() => {
+    for (const tab of tabs) {
+      renderTabBreakpoints(tab.id, tab.breakpoints);
+    }
+
+    const targetTabId = !isDone && debugTabId ? debugTabId : activeTab?.id;
+    const targetTab = tabs.find((t) => t.id === targetTabId);
+    workerRef.current?.postMessage({
+      type: "SET_BREAKPOINTS",
+      lines: targetTab?.breakpoints ?? [],
+    } satisfies WorkerCommand);
+  }, [tabs, activeTab?.id, debugTabId, isDone, renderTabBreakpoints]);
 
   // Sync watch list with worker so additions/format changes evaluate immediately
   useEffect(() => {
@@ -860,32 +995,45 @@ export default function App() {
     type: Exclude<WorkerCommand["type"], "SET_BREAKPOINTS" | "SET_WATCHES">
   ) => {
     if (type === "BUILD") {
-      appendLog("Building...");
-      workerRef.current?.postMessage({ type: "BUILD", source: code } satisfies WorkerCommand);
+      if (!activeTab) return;
+      appendLog(`Building ${activeTab.fileName}...`);
+      workerRef.current?.postMessage({
+        type: "BUILD",
+        source: activeTab.code,
+      } satisfies WorkerCommand);
       return;
     }
     if (type === "BUILD_AND_RUN") {
+      if (!activeTab) return;
       hideDebugPanels();
       setStdout("");
       setCurrentLine(null);
+      setDebugTabId(null);
       setIsRunning(true);
-      appendLog("Building & running...");
+      appendLog(`Building & running ${activeTab.fileName}...`);
       workerRef.current?.postMessage({
         type: "BUILD_AND_RUN",
-        source: code,
+        source: activeTab.code,
         stdin,
       } satisfies WorkerCommand);
       return;
     }
     if (type === "LOAD") {
-      const prepared = ensureDebugPrologue(code, breakpoints);
+      if (!activeTab) return;
+      const prepared = ensureDebugPrologue(activeTab.code, activeTab.breakpoints);
       if (prepared.inserted) {
-        setCode(prepared.source);
-        setBreakpoints(prepared.breakpoints);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === activeTab.id
+              ? { ...t, code: prepared.source, breakpoints: prepared.breakpoints }
+              : t
+          )
+        );
       }
+      setDebugTabId(activeTab.id);
       showDebugPanels();
       setStdout("");
-      appendLog("Starting debug session...");
+      appendLog(`Starting debug session (${activeTab.fileName})...`);
       workerRef.current?.postMessage({
         type: "LOAD",
         source: prepared.source,
@@ -908,53 +1056,234 @@ export default function App() {
     workerRef.current?.postMessage({ type } satisfies WorkerCommand);
   };
 
+  // Auto-save tabs, activeTabId, and stdin to localStorage
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.tabs, JSON.stringify(tabs));
+  }, [tabs]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.activeTabId, activeTabId);
+  }, [activeTabId]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.stdin, stdin);
+  }, [stdin]);
+
+  // Keep every editor tab title in sync with its fileName
+  useEffect(() => {
+    const api = dockviewApiRef.current;
+    if (!api) return;
+    for (const tab of tabs) {
+      const panel = api.getPanel(tab.id);
+      if (panel) {
+        panel.api.setTitle(tab.fileName);
+      }
+    }
+  }, [tabs]);
+
+  const openEditorTabInDockview = (tab: EditorTab) => {
+    const api = dockviewApiRef.current;
+    if (!api) return;
+
+    const existingEditorPanel =
+      api.getPanel(activeTabId) ??
+      tabsRef.current.map((t) => api.getPanel(t.id)).find((p) => p !== undefined);
+
+    if (existingEditorPanel) {
+      api.addPanel({
+        id: tab.id,
+        component: "editorPanel",
+        title: tab.fileName,
+        params: { tabId: tab.id },
+        position: { referencePanel: existingEditorPanel, direction: "within" },
+      });
+      return;
+    }
+
+    const consolePanel = api.getPanel("console");
+    const logsPanel = api.getPanel("logs");
+    api.addPanel({
+      id: tab.id,
+      component: "editorPanel",
+      title: tab.fileName,
+      params: { tabId: tab.id },
+      ...(consolePanel
+        ? { position: { referencePanel: consolePanel, direction: "left" as const } }
+        : logsPanel
+          ? { position: { referencePanel: logsPanel, direction: "above" as const } }
+          : {}),
+    });
+  };
+
   const handleStop = () => {
     spawnWorker();
     hideDebugPanels();
     setIsRunning(false);
     setIsDone(true);
     setCurrentLine(null);
+    setDebugTabId(null);
     appendLog("Execution stopped.");
   };
 
-  const handleEditorMount: OnMount = (editor, monaco) => {
-    editorRef.current = editor;
-    const { GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS, GUTTER_LINE_DECORATIONS } =
-      monaco.editor.MouseTargetType;
-
-    editor.onMouseDown((e) => {
-      if (
-        (e.target.type === GUTTER_GLYPH_MARGIN ||
-          e.target.type === GUTTER_LINE_NUMBERS ||
-          e.target.type === GUTTER_LINE_DECORATIONS) &&
-        e.target.position?.lineNumber
-      ) {
-        const line = e.target.position.lineNumber;
-        setBreakpoints((prev) =>
-          prev.includes(line)
-            ? prev.filter((l) => l !== line)
-            : [...prev, line].sort((a, b) => a - b)
-        );
-      }
-    });
+  const handleNewFile = () => {
+    const num = nextTabNumRef.current++;
+    const existingNames = new Set(tabs.map((t) => t.fileName));
+    const newName = existingNames.has("main.asm") ? `untitled-${num}.asm` : "main.asm";
+    const newTab: EditorTab = {
+      id: `editor-${num}`,
+      fileName: newName,
+      code: NEW_FILE_TEMPLATE,
+      breakpoints: [],
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(newTab.id);
+    openEditorTabInDockview(newTab);
+    appendLog(`Opened new tab (${newName}).`);
   };
 
+  const handleOpenFileClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const num = nextTabNumRef.current++;
+      const newTab: EditorTab = {
+        id: `editor-${num}`,
+        fileName: file.name,
+        code: text,
+        breakpoints: [],
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newTab.id);
+      openEditorTabInDockview(newTab);
+      appendLog(`Opened "${file.name}" in new tab.`);
+    } catch {
+      appendLog(`Failed to open "${file.name}".`, true);
+    }
+  };
+
+  const handleSaveFile = () => {
+    if (!activeTab) return;
+    const exportName = activeTab.fileName.trim() || "main.asm";
+    const blob = new Blob([activeTab.code], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = exportName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    appendLog(`Exported "${exportName}".`);
+  };
+
+  // SASM keyboard shortcuts (Ctrl+S, F5, F9, F10, F11)
+  const shortcutHandlersRef = useRef({
+    save: handleSaveFile,
+    debugOrContinue: () => sendCommand(isDone ? "LOAD" : "CONTINUE"),
+    buildAndRun: () => sendCommand("BUILD_AND_RUN"),
+    stepOver: () => sendCommand("STEP_OVER"),
+    stepInto: () => sendCommand("STEP_INTO"),
+    isDone,
+    isRunning,
+  });
+  shortcutHandlersRef.current = {
+    save: handleSaveFile,
+    debugOrContinue: () => sendCommand(isDone ? "LOAD" : "CONTINUE"),
+    buildAndRun: () => sendCommand("BUILD_AND_RUN"),
+    stepOver: () => sendCommand("STEP_OVER"),
+    stepInto: () => sendCommand("STEP_INTO"),
+    isDone,
+    isRunning,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const h = shortcutHandlersRef.current;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        h.save();
+        return;
+      }
+      if (e.key === "F5") {
+        e.preventDefault();
+        if (!h.isRunning) h.debugOrContinue();
+      } else if (e.key === "F9") {
+        e.preventDefault();
+        if (!h.isRunning) h.buildAndRun();
+      } else if (e.key === "F10") {
+        e.preventDefault();
+        if (!h.isDone && !h.isRunning) h.stepOver();
+      } else if (e.key === "F11") {
+        e.preventDefault();
+        if (!h.isDone && !h.isRunning) h.stepInto();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const registerTabEditor = useCallback(
+    (tabId: string, editor: any, monaco: any) => {
+      editorsMapRef.current.set(tabId, editor);
+      const { GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS, GUTTER_LINE_DECORATIONS } =
+        monaco.editor.MouseTargetType;
+
+      editor.onMouseDown((e: any) => {
+        if (
+          (e.target.type === GUTTER_GLYPH_MARGIN ||
+            e.target.type === GUTTER_LINE_NUMBERS ||
+            e.target.type === GUTTER_LINE_DECORATIONS) &&
+          e.target.position?.lineNumber
+        ) {
+          const line = e.target.position.lineNumber;
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    breakpoints: t.breakpoints.includes(line)
+                      ? t.breakpoints.filter((l) => l !== line)
+                      : [...t.breakpoints, line].sort((a, b) => a - b),
+                  }
+                : t
+            )
+          );
+        }
+      });
+
+      const currentTab = tabsRef.current.find((t) => t.id === tabId);
+      if (currentTab) {
+        renderTabBreakpoints(tabId, currentTab.breakpoints);
+      }
+    },
+    [renderTabBreakpoints]
+  );
+
+  const getActiveEditor = () =>
+    activeTab ? editorsMapRef.current.get(activeTab.id) : null;
+
   const handleUndo = () => {
-    const editor = editorRef.current;
+    const editor = getActiveEditor();
     if (!editor) return;
     editor.focus();
     editor.trigger("toolbar", "undo", null);
   };
 
   const handleRedo = () => {
-    const editor = editorRef.current;
+    const editor = getActiveEditor();
     if (!editor) return;
     editor.focus();
     editor.trigger("toolbar", "redo", null);
   };
 
   const handleCopy = async () => {
-    const editor = editorRef.current;
+    const editor = getActiveEditor();
     if (!editor) return;
     editor.focus();
     const selection = editor.getSelection();
@@ -968,7 +1297,7 @@ export default function App() {
   };
 
   const handleCut = async () => {
-    const editor = editorRef.current;
+    const editor = getActiveEditor();
     if (!editor) return;
     editor.focus();
     const selection = editor.getSelection();
@@ -986,7 +1315,7 @@ export default function App() {
   };
 
   const handlePaste = async () => {
-    const editor = editorRef.current;
+    const editor = getActiveEditor();
     if (!editor) return;
     editor.focus();
     const selection = editor.getSelection();
@@ -1005,24 +1334,61 @@ export default function App() {
 
   const onReady = (event: DockviewReadyEvent) => {
     dockviewApiRef.current = event.api;
+
+    const firstTab = tabs[0]!;
     event.api.addPanel({
-      id: "editor",
+      id: firstTab.id,
       component: "editorPanel",
-      title: "main.asm",
+      title: firstTab.fileName,
+      params: { tabId: firstTab.id },
     });
+
+    for (let i = 1; i < tabs.length; i++) {
+      const tab = tabs[i]!;
+      event.api.addPanel({
+        id: tab.id,
+        component: "editorPanel",
+        title: tab.fileName,
+        params: { tabId: tab.id },
+        position: { referencePanel: firstTab.id, direction: "within" },
+      });
+    }
+
     // Add Build Log below editor first so it spans the full bottom width
     event.api.addPanel({
       id: "logs",
       component: "logPanel",
       title: "Build Log",
-      position: { referencePanel: "editor", direction: "below" },
+      position: { referencePanel: firstTab.id, direction: "below" },
     });
     // Then split only the top row to put Input / Output on the top right
     event.api.addPanel({
       id: "console",
       component: "consolePanel",
       title: "Input / Output",
-      position: { referencePanel: "editor", direction: "right" },
+      position: { referencePanel: firstTab.id, direction: "right" },
+    });
+
+    event.api.getPanel(activeTabId)?.api.setActive();
+
+    event.api.onDidActivePanelChange((e) => {
+      if (e.panel && e.panel.id.startsWith("editor-")) {
+        setActiveTabId(e.panel.id);
+      }
+    });
+
+    event.api.onDidRemovePanel((panel) => {
+      if (!panel.id.startsWith("editor-")) return;
+      editorsMapRef.current.delete(panel.id);
+      activeDecorationsMapRef.current.delete(panel.id);
+      bpDecorationsMapRef.current.delete(panel.id);
+      setTabs((prev) => {
+        const remaining = prev.filter((t) => t.id !== panel.id);
+        setActiveTabId((curr) =>
+          curr === panel.id ? (remaining[0]?.id ?? "") : curr
+        );
+        return remaining;
+      });
     });
   };
 
@@ -1030,9 +1396,9 @@ export default function App() {
     <div style={{ height: "100vh", display: "flex", flexDirection: "column", background: "#0f172a" }}>
       <div
         style={{
-          padding: "8px 16px",
+          padding: "6px 14px",
           display: "flex",
-          gap: "10px",
+          gap: "4px",
           alignItems: "center",
           background: "#1e293b",
           borderBottom: "1px solid #334155",
@@ -1041,56 +1407,75 @@ export default function App() {
         <strong style={{ color: "#f8fafc", marginRight: "12px", fontFamily: "monospace" }}>
           WebSASM
         </strong>
-        <button onClick={handleUndo} title="Undo (Ctrl+Z)">
-          Undo
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".asm,.inc,.s,.txt"
+          onChange={handleFileSelected}
+          style={{ display: "none" }}
+        />
+        <button className="toolbar-btn" onClick={handleNewFile} title="New assembly tab" aria-label="New">
+          <img src={fileIcon} alt="New" />
         </button>
-        <button onClick={handleRedo} title="Redo (Ctrl+Y)">
-          Redo
+        <button className="toolbar-btn" onClick={handleOpenFileClick} title="Open .asm file" aria-label="Open">
+          <img src={openIcon} alt="Open" />
         </button>
-        <button onClick={handleCut} title="Cut (Ctrl+X)">
-          Cut
+        <button className="toolbar-btn" onClick={handleSaveFile} title="Export .asm file (Ctrl+S)" aria-label="Export">
+          <img src={exportIcon} alt="Export" />
         </button>
-        <button onClick={handleCopy} title="Copy (Ctrl+C)">
-          Copy
+        <span style={{ width: "1px", height: "20px", background: "#334155", margin: "0 6px" }} />
+        <button className="toolbar-btn" onClick={handleUndo} title="Undo (Ctrl+Z)" aria-label="Undo">
+          <img src={undoIcon} alt="Undo" />
         </button>
-        <button onClick={handlePaste} title="Paste (Ctrl+V)">
-          Paste
+        <button className="toolbar-btn" onClick={handleRedo} title="Redo (Ctrl+Y)" aria-label="Redo">
+          <img src={redoIcon} alt="Redo" />
         </button>
-        <span style={{ width: "1px", height: "20px", background: "#334155", margin: "0 4px" }} />
-        <button onClick={() => sendCommand("BUILD")} disabled={isRunning} title="Assemble only">
-          Build
+        <button className="toolbar-btn" onClick={handleCut} title="Cut (Ctrl+X)" aria-label="Cut">
+          <img src={cutIcon} alt="Cut" />
         </button>
-        <button onClick={() => sendCommand("BUILD_AND_RUN")} disabled={isRunning} title="Assemble and run to completion">
-          Build &amp; Run
+        <button className="toolbar-btn" onClick={handleCopy} title="Copy (Ctrl+C)" aria-label="Copy">
+          <img src={copyIcon} alt="Copy" />
         </button>
-        <button onClick={handleStop} disabled={!isRunning} title="Stop running program">
-          Stop
+        <button className="toolbar-btn" onClick={handlePaste} title="Paste (Ctrl+V)" aria-label="Paste">
+          <img src={pasteIcon} alt="Paste" />
         </button>
-        <span style={{ width: "1px", height: "20px", background: "#334155", margin: "0 4px" }} />
+        <span style={{ width: "1px", height: "20px", background: "#334155", margin: "0 6px" }} />
+        <button className="toolbar-btn" onClick={() => sendCommand("BUILD")} disabled={isRunning} title="Build (assemble only)" aria-label="Build">
+          <img src={buildIcon} alt="Build" />
+        </button>
+        <button className="toolbar-btn" onClick={() => sendCommand("BUILD_AND_RUN")} disabled={isRunning} title="Build & Run (F9)" aria-label="Build and Run">
+          <img src={buildRunIcon} alt="Build & Run" />
+        </button>
+        <button className="toolbar-btn" onClick={handleStop} disabled={!isRunning} title="Stop running program" aria-label="Stop Run">
+          <img src={stopIcon} alt="Stop" />
+        </button>
+        <span style={{ width: "1px", height: "20px", background: "#334155", margin: "0 6px" }} />
         <button
+          className="toolbar-btn"
           onClick={() => sendCommand(isDone ? "LOAD" : "CONTINUE")}
           disabled={isRunning}
-          title={isDone ? "Start debug session" : "Continue until next breakpoint"}
+          title={isDone ? "Debug (F5)" : "Continue until next breakpoint (F5)"}
+          aria-label={isDone ? "Debug" : "Continue"}
         >
-          {isDone ? "Debug" : "Continue"}
+          {isDone ? <img src={debugIcon} alt="Debug" /> : <img src={continueIcon} alt="Continue" />}
         </button>
-        <button onClick={() => sendCommand("STEP_OVER")} disabled={isDone || isRunning} title="Step Over (skip into calls)">
-          Step Over
+        <button className="toolbar-btn" onClick={() => sendCommand("STEP_OVER")} disabled={isDone || isRunning} title="Step Over (F10)" aria-label="Step Over">
+          <img src={stepOverIcon} alt="Step Over" />
         </button>
-        <button onClick={() => sendCommand("STEP_INTO")} disabled={isDone || isRunning} title="Step Into">
-          Step Into
+        <button className="toolbar-btn" onClick={() => sendCommand("STEP_INTO")} disabled={isDone || isRunning} title="Step Into (F11)" aria-label="Step Into">
+          <img src={stepIntoIcon} alt="Step Into" />
         </button>
-        <button onClick={handleStop} disabled={isDone && !isRunning} title="Stop debug session">
-          Stop
+        <button className="toolbar-btn" onClick={handleStop} disabled={isDone && !isRunning} title="Stop debug session" aria-label="Stop Debug">
+          <img src={stopIcon} alt="Stop" />
         </button>
       </div>
 
       <div style={{ flex: 1, minHeight: 0 }}>
         <CpuContext.Provider
           value={{
-            code,
-            setCode,
-            onEditorMount: handleEditorMount,
+            tabs,
+            updateTabCode,
+            registerTabEditor,
             registers,
             watches,
             watchValues,
