@@ -5,6 +5,7 @@ import {
   RUN_INSTRUCTION_LIMIT,
   STACK_ADDR,
   STEP_LINE_INSTRUCTION_LIMIT,
+  wasmAssetUrl,
 } from "./constants";
 import { attachIoHook, StdinBuffer } from "./io";
 import type { StackSlot } from "./memory";
@@ -37,7 +38,7 @@ export class CpuEmulator {
   ): Promise<void> {
     if (!this.uc) {
       this.uc = await MUnicorn({
-        locateFile: (file: string) => `/wasm/${file}`,
+        locateFile: (file: string) => wasmAssetUrl(file),
       });
     }
 

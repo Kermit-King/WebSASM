@@ -1,4 +1,4 @@
-import { CODE_ADDR } from "./constants";
+import { CODE_ADDR, wasmAssetUrl } from "./constants";
 import io64Inc from "./macros/io64.inc?raw";
 
 export interface AssemblyResult {
@@ -22,7 +22,7 @@ async function getNasmFactory(): Promise<any> {
   const scope = globalThis as any;
   if (scope.createNasm) return scope.createNasm;
 
-  const response = await fetch("/wasm/nasm.js");
+  const response = await fetch(wasmAssetUrl("nasm.js"));
   const scriptText = await response.text();
 
   (0, eval)(scriptText);
@@ -37,7 +37,7 @@ export async function assembleSource(source: string): Promise<AssemblyResult> {
   const stderrLogs: string[] = [];
 
   const nasm = await createNasm({
-    locateFile: (file: string) => `/wasm/${file}`,
+    locateFile: (file: string) => wasmAssetUrl(file),
     printErr: (line: string) => stderrLogs.push(line),
   });
 

@@ -11,6 +11,13 @@ export const MEM_SIZE = 2 * 1024 * 1024;
 export const RUN_INSTRUCTION_LIMIT = 100_000;
 export const STEP_LINE_INSTRUCTION_LIMIT = 10_000;
 
+export function wasmAssetUrl(file: string): string {
+  const base =
+    typeof import.meta.env !== "undefined" ? import.meta.env.BASE_URL : "/";
+  const normalized = base.endsWith("/") ? base : `${base}/`;
+  return `${normalized}wasm/${file}`;
+}
+
 export type WorkerCommand =
   | { type: "BUILD"; source: string }
   | { type: "BUILD_AND_RUN"; source: string; stdin?: string }

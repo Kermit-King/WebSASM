@@ -1,7 +1,18 @@
 import type { Monaco } from "@monaco-editor/react";
 
 export const NASM_LANGUAGE_ID = "nasm";
-export const WEBSASM_THEME_ID = "websasm-dark";
+export const WEBSASM_LIGHT_THEME_ID = "websasm-light";
+export const WEBSASM_DARK_THEME_ID = "websasm-dark";
+export const WEBSASM_HOTDOG_THEME_ID = "websasm-hotdog";
+export const WEBSASM_THEME_ID = WEBSASM_DARK_THEME_ID;
+
+export type AppTheme = "light" | "dark" | "hotdog";
+
+export const MONACO_THEME_BY_APP_THEME: Record<AppTheme, string> = {
+  light: WEBSASM_LIGHT_THEME_ID,
+  dark: WEBSASM_DARK_THEME_ID,
+  hotdog: WEBSASM_HOTDOG_THEME_ID,
+};
 
 let registered = false;
 
@@ -89,7 +100,31 @@ export function registerNasmLanguage(monaco: Monaco): void {
     },
   });
 
-  monaco.editor.defineTheme(WEBSASM_THEME_ID, {
+  monaco.editor.defineTheme(WEBSASM_LIGHT_THEME_ID, {
+    base: "vs",
+    inherit: true,
+    rules: [
+      { token: "comment", foreground: "008000", fontStyle: "italic" },
+      { token: "instruction", foreground: "0000FF", fontStyle: "bold" },
+      { token: "register", foreground: "001080" },
+      { token: "directive", foreground: "AF00DB" },
+      { token: "macro", foreground: "008080", fontStyle: "bold" },
+      { token: "label", foreground: "795E26", fontStyle: "bold" },
+      { token: "string", foreground: "A31515" },
+      { token: "number", foreground: "098658" },
+      { token: "number.hex", foreground: "098658" },
+      { token: "number.binary", foreground: "098658" },
+      { token: "identifier", foreground: "1E293B" },
+      { token: "delimiter", foreground: "475569" },
+    ],
+    colors: {
+      "editor.background": "#ffffff",
+      "editorLineNumber.foreground": "#64748b",
+      "editorLineNumber.activeForeground": "#0f172a",
+    },
+  });
+
+  monaco.editor.defineTheme(WEBSASM_DARK_THEME_ID, {
     base: "vs-dark",
     inherit: true,
     rules: [
@@ -110,6 +145,34 @@ export function registerNasmLanguage(monaco: Monaco): void {
       "editor.background": "#0f172a",
       "editorLineNumber.foreground": "#64748b",
       "editorLineNumber.activeForeground": "#e2e8f0",
+    },
+  });
+
+  monaco.editor.defineTheme(WEBSASM_HOTDOG_THEME_ID, {
+    base: "vs",
+    inherit: true,
+    rules: [
+      { token: "comment", foreground: "800000", fontStyle: "italic" },
+      { token: "instruction", foreground: "FF0000", fontStyle: "bold" },
+      { token: "register", foreground: "000000", fontStyle: "bold" },
+      { token: "directive", foreground: "B30000", fontStyle: "bold" },
+      { token: "macro", foreground: "CC0000", fontStyle: "bold underline" },
+      { token: "label", foreground: "000000", fontStyle: "bold" },
+      { token: "string", foreground: "990000" },
+      { token: "number", foreground: "000000", fontStyle: "bold" },
+      { token: "number.hex", foreground: "000000", fontStyle: "bold" },
+      { token: "number.binary", foreground: "000000", fontStyle: "bold" },
+      { token: "identifier", foreground: "000000" },
+      { token: "delimiter", foreground: "FF0000" },
+    ],
+    colors: {
+      "editor.background": "#ffff00",
+      "editor.foreground": "#000000",
+      "editor.lineHighlightBackground": "#ffea00",
+      "editor.selectionBackground": "#ff000055",
+      "editorLineNumber.foreground": "#800000",
+      "editorLineNumber.activeForeground": "#ff0000",
+      "editorGutter.background": "#ffea00",
     },
   });
 }

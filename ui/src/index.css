@@ -1,121 +1,153 @@
-:root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
-
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
+:root,
+:root[data-theme="light"] {
+  --sans: system-ui, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, Consolas, monospace;
 
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
+  --bg-app: #f8fafc;
+  --bg-toolbar: #f1f5f9;
+  --bg-panel: #ffffff;
+  --bg-input: #f8fafc;
+  --border-color: #cbd5e1;
+  --border-subtle: #e2e8f0;
+
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+  --text-placeholder: #94a3b8;
+  --text-accent: #1d4ed8;
+  --text-log-ok: #047857;
+  --text-log-err: #dc2626;
+  --text-changed: #b45309;
+  --bg-changed: rgba(250, 204, 21, 0.28);
+
+  --btn-bg: #e2e8f0;
+  --btn-hover: #e2e8f0;
+  --btn-hover-border: #94a3b8;
+  --btn-active: #cbd5e1;
+
+  --active-line-bg: rgba(250, 204, 21, 0.35);
+  --active-line-border: #d97706;
+
+  font-family: var(--sans);
+  color-scheme: light;
+  color: var(--text-primary);
+  background: var(--bg-app);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
+:root[data-theme="dark"] {
+  --bg-app: #0f172a;
+  --bg-toolbar: #1e293b;
+  --bg-panel: #0f172a;
+  --bg-input: #0b1120;
+  --border-color: #334155;
+  --border-subtle: #1f2937;
 
-  #social .button-icon {
-    filter: invert(1) brightness(2);
-  }
+  --text-primary: #e5e7eb;
+  --text-muted: #9ca3af;
+  --text-placeholder: #64748b;
+  --text-accent: #60a5fa;
+  --text-log-ok: #34d399;
+  --text-log-err: #f87171;
+  --text-changed: #fde047;
+  --bg-changed: transparent;
+
+  --btn-bg: #334155;
+  --btn-hover: #334155;
+  --btn-hover-border: #475569;
+  --btn-active: #475569;
+
+  --active-line-bg: rgba(250, 204, 21, 0.22);
+  --active-line-border: #facc15;
+
+  color-scheme: dark;
+}
+
+/* Secret Windows 3.1 Hot Dog Stand Easter Egg Theme */
+:root[data-theme="hotdog"] {
+  --bg-app: #ff0000;
+  --bg-toolbar: #ff0000;
+  --bg-panel: #ffff00;
+  --bg-input: #ffffff;
+  --border-color: #000000;
+  --border-subtle: #ff0000;
+
+  --text-primary: #000000;
+  --text-muted: #800000;
+  --text-placeholder: #990000;
+  --text-accent: #ff0000;
+  --text-log-ok: #000000;
+  --text-log-err: #ff0000;
+  --text-changed: #ffffff;
+  --bg-changed: #ff0000;
+
+  --btn-bg: #ffff00;
+  --btn-hover: #ffff00;
+  --btn-hover-border: #000000;
+  --btn-active: #ff8000;
+
+  --active-line-bg: rgba(255, 0, 0, 0.35);
+  --active-line-border: #ff0000;
+
+  color-scheme: light;
+}
+
+/* Dockview overrides for Hot Dog Stand */
+.theme-hotdog.dockview-theme-light {
+  --dv-paneview-header-border-color: #000000;
+  --dv-tabs-and-actions-container-background-color: #ff0000;
+  --dv-activegroup-visiblepanel-tab-background-color: #ffff00;
+  --dv-activegroup-visiblepanel-tab-color: #000000;
+  --dv-activegroup-hiddenpanel-tab-background-color: #cc0000;
+  --dv-activegroup-hiddenpanel-tab-color: #ffff00;
+  --dv-inactivegroup-visiblepanel-tab-background-color: #ffff00;
+  --dv-inactivegroup-visiblepanel-tab-color: #000000;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: #cc0000;
+  --dv-inactivegroup-hiddenpanel-tab-color: #ffff00;
+  --dv-tab-divider-color: #000000;
+  --dv-separator-border: #000000;
+  --dv-group-view-background-color: #ffff00;
+  --dv-background-color: #ff0000;
+}
+
+:root[data-theme="hotdog"] .toolbar-brand {
+  color: #ffff00 !important;
+  text-shadow: 1px 1px 0 #000000;
+}
+
+:root[data-theme="hotdog"] .toolbar-btn {
+  background: #ffff00;
+  color: #000000;
+  border-color: #000000;
+}
+
+:root[data-theme="hotdog"] .toolbar-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #000000;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  background: var(--bg-app);
+  color: var(--text-primary);
 }
 
 #root {
-  width: 100%;
-  height: 100vh;
-  margin: 0;
   display: flex;
   flex-direction: column;
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-}
-
-h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
-}
-
-h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
-}
-h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
-}
-p {
-  margin: 0;
-}
-
-code,
-.counter {
-  font-family: var(--mono);
-  display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
-}
-
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
-  background: var(--code-bg);
-}
-
-html, body, #root {
-  margin: 0;
-  padding: 0;
-  height: 100%;
 }
 
 .active-instruction-line {
-  background-color: rgba(250, 204, 21, 0.22);
-  border-left: 3px solid #facc15;
+  background-color: var(--active-line-bg);
+  border-left: 3px solid var(--active-line-border);
 }
 
 .breakpoint-glyph {
@@ -143,7 +175,7 @@ html, body, #root {
   min-width: 30px;
   padding: 4px 6px;
   background: transparent;
-  color: #e2e8f0;
+  color: var(--text-primary);
   border: 1px solid transparent;
   border-radius: 5px;
   cursor: pointer;
@@ -153,12 +185,12 @@ html, body, #root {
 }
 
 .toolbar-btn:hover:not(:disabled) {
-  background: #334155;
-  border-color: #475569;
+  background: var(--btn-hover);
+  border-color: var(--btn-hover-border);
 }
 
 .toolbar-btn:active:not(:disabled) {
-  background: #475569;
+  background: var(--btn-active);
 }
 
 .toolbar-btn:disabled {
@@ -173,4 +205,17 @@ html, body, #root {
   object-fit: contain;
   display: block;
   pointer-events: none;
+}
+
+.ui-btn {
+  background: var(--btn-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: var(--sans);
+}
+
+.ui-btn:hover {
+  border-color: var(--btn-hover-border);
 }
