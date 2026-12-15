@@ -1,14 +1,15 @@
 {
-  "name": "sasm-web",
+  "name": "websasm",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Browser-based x86-64 SASM-compatible assembly IDE powered by NASM WASM and Unicorn Engine",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "npm --prefix ui run dev",
+    "build": "npm --prefix ui run build",
+    "test": "tsx --test ui/src/engine/*.test.ts"
   },
-  "keywords": [],
+  "keywords": ["assembly", "x86-64", "nasm", "unicorn", "wasm", "sasm", "ide"],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "type": "commonjs",
   "dependencies": {
     "@alexaltea/unicorn-js": "^2.1.4"
