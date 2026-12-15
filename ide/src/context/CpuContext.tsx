@@ -17,31 +17,6 @@ CMAIN:
     ret
 `;
 
-export const STARTER_CODE = `%include "io64.inc"
-
-section .data
-    msg_dec db "Result (dec): ", 0
-    msg_hex db "Result (hex): 0x", 0
-    bonus   dq 27
-
-section .text
-global CMAIN
-CMAIN:
-    GET_DEC 8, rax
-    add rax, [bonus]
-
-    PRINT_STRING msg_dec
-    PRINT_DEC 8, rax
-    NEWLINE
-
-    PRINT_STRING msg_hex
-    PRINT_HEX 8, rax
-    NEWLINE
-
-    xor rax, rax
-    ret
-`;
-
 export interface EditorTab {
   id: string;
   fileName: string;
@@ -113,7 +88,7 @@ export function loadInitialTabs(): EditorTab[] {
     // Fall through to legacy/default single tab
   }
 
-  const legacyCode = readStorage(STORAGE_KEYS.code, STARTER_CODE);
+  const legacyCode = readStorage(STORAGE_KEYS.code, NEW_FILE_TEMPLATE);
   const legacyName = readStorage(STORAGE_KEYS.fileName, "main.asm");
   return [
     {

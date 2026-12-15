@@ -76,7 +76,7 @@ export default function App() {
   });
   const [debugTabId, setDebugTabId] = useState<string | null>(null);
   const [stdin, setStdin] = useState(() =>
-    readStorage(STORAGE_KEYS.stdin, "15\n")
+    readStorage(STORAGE_KEYS.stdin, "")
   );
   const [stdout, setStdout] = useState("");
   const [registers, setRegisters] = useState<Record<string, string>>({});
