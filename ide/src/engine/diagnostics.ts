@@ -12,6 +12,7 @@ export type CpuFaultKind =
   | "INTERRUPT"
   | "SYSCALL"
   | "HALT"
+  | "MISSING_RET"
   | "STACK_OVERFLOW"
   | "INSTRUCTION_LIMIT"
   | "IO_ERROR"
@@ -69,7 +70,9 @@ export function resolveFaultLine(
   addressToLine: Record<number, number>
 ): number | null {
   if (
-    (info.kind === "FETCH_UNMAPPED" || info.kind === "FETCH_PROT") &&
+    (info.kind === "FETCH_UNMAPPED" ||
+      info.kind === "FETCH_PROT" ||
+      info.kind === "MISSING_RET") &&
     info.blockStart !== undefined &&
     info.blockEnd !== undefined &&
     info.blockEnd > info.blockStart
@@ -216,6 +219,14 @@ export function formatCpuFault(
         "A `hlt` instruction stopped the CPU before the program returned from CMAIN.";
       hint =
         "End your program with `ret` from CMAIN (e.g. `xor rax, rax` then `ret`) instead of `hlt`.";
+      break;
+    }
+    case "MISSING_RET": {
+      title = "Missing `ret` at end of CMAIN";
+      description =
+        "Execution reached the end of `section .text` without returning from `CMAIN`.";
+      hint =
+        "End your program with `ret` (e.g. `xor rax, rax` followed by `ret`), just like in SASM.";
       break;
     }
     case "INSTRUCTION_LIMIT": {

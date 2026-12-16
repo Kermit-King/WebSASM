@@ -1,12 +1,14 @@
 import MUnicorn from "@alexaltea/unicorn-js";
 import {
   CODE_ADDR,
+  EXIT_SENTINEL_ADDR,
   MEM_SIZE,
   RUN_INSTRUCTION_LIMIT,
   STACK_ADDR,
   STACK_GUARD_BYTES,
   STEP_LINE_INSTRUCTION_LIMIT,
   wasmAssetUrl,
+  WEBSASM_INT_EXIT,
 } from "./constants";
 import {
   CpuFault,
@@ -22,6 +24,7 @@ export interface EmulatorLoadOptions {
   entryAddr?: number;
   codeEndAddr?: number;
   instructionLimit?: number;
+  requireRet?: boolean;
 }
 
 /**
@@ -34,6 +37,8 @@ export class CpuEmulator {
   private codeEndAddr = CODE_ADDR;
   private initialRsp = 0;
   private instructionLimit = RUN_INSTRUCTION_LIMIT;
+  private requireRet = true;
+  private exitedCleanly = false;
   private lastBlockStart = -1;
   private lastBlockEnd = -1;
   private memFault: { type: number; addr: number; size: number } | null = null;
@@ -60,6 +65,8 @@ export class CpuEmulator {
     this.entryAddr = options.entryAddr ?? CODE_ADDR;
     this.codeEndAddr = options.codeEndAddr ?? CODE_ADDR + bytes.length;
     this.instructionLimit = options.instructionLimit ?? RUN_INSTRUCTION_LIMIT;
+    this.requireRet = options.requireRet ?? true;
+    this.exitedCleanly = false;
     this.lastBlockStart = -1;
     this.lastBlockEnd = -1;
     this.memFault = null;
@@ -75,16 +82,24 @@ export class CpuEmulator {
       this.uc.PROT_READ | this.uc.PROT_WRITE
     );
     this.emu.mem_write(CODE_ADDR, bytes);
+    this.emu.mem_write(
+      EXIT_SENTINEL_ADDR,
+      new Uint8Array([0xcd, WEBSASM_INT_EXIT])
+    );
 
-    // Push `codeEndAddr` as the sentinel return address so `ret` in `CMAIN`
-    // cleanly terminates execution instead of jumping to 0x0.
+    // Push `EXIT_SENTINEL_ADDR` (when requireRet) so `ret` in `CMAIN` cleanly
+    // terminates execution, while falling off `codeEndAddr` is caught as a
+    // missing `ret` diagnostic.
     const stackTop = STACK_ADDR + MEM_SIZE - 0x1000;
     const initialRsp = stackTop - 8;
     this.initialRsp = initialRsp;
+    const returnTarget = this.requireRet
+      ? EXIT_SENTINEL_ADDR
+      : this.codeEndAddr;
     const retAddrBuf = new Uint8Array(8);
     new DataView(retAddrBuf.buffer).setBigUint64(
       0,
-      BigInt(this.codeEndAddr),
+      BigInt(returnTarget),
       true
     );
     this.emu.mem_write(initialRsp, retAddrBuf);
@@ -129,6 +144,15 @@ export class CpuEmulator {
     this.emu.hook_add(this.uc.HOOK_INTR, (_h: unknown, intno: number) => {
       if (intno === WEBSASM_INT_IO) return;
       const rip = this.getRip();
+      if (
+        this.requireRet &&
+        intno === WEBSASM_INT_EXIT &&
+        rip === EXIT_SENTINEL_ADDR + 2
+      ) {
+        this.exitedCleanly = true;
+        this.emu.emu_stop();
+        return;
+      }
       this.trapFault =
         intno === 0
           ? { kind: "DIVIDE_ERROR", pc: rip }
@@ -234,10 +258,41 @@ export class CpuEmulator {
       });
     }
 
-    if (!detectStall) return;
+    if (this.exitedCleanly) return;
 
     const rip = this.getRip();
-    if (rip === until || rip >= this.codeEndAddr || isPaused?.()) return;
+
+    if (this.requireRet && rip === this.codeEndAddr) {
+      if (
+        this.lastBlockEnd === rip &&
+        this.lastBlockEnd - this.lastBlockStart === 1 &&
+        this.readByte(rip - 1) === 0xf4
+      ) {
+        throw new CpuFault({ kind: "HALT", pc: rip - 1 });
+      }
+      throw new CpuFault({
+        kind: "MISSING_RET",
+        pc:
+          this.lastBlockEnd > this.lastBlockStart &&
+          this.lastBlockStart >= CODE_ADDR &&
+          this.lastBlockStart < this.codeEndAddr
+            ? this.lastBlockStart
+            : begin,
+        blockStart: this.lastBlockStart,
+        blockEnd: this.lastBlockEnd,
+      });
+    }
+
+    if (!detectStall) return;
+
+    if (
+      rip === until ||
+      rip >= EXIT_SENTINEL_ADDR ||
+      (!this.requireRet && rip >= this.codeEndAddr) ||
+      isPaused?.()
+    ) {
+      return;
+    }
 
     if (this.lastBlockEnd === rip && this.readByte(rip - 1) === 0xf4) {
       throw new CpuFault({ kind: "HALT", pc: rip - 1 });
@@ -292,18 +347,23 @@ export class CpuEmulator {
   }
 
   isDone(): boolean {
-    return this.getRip() >= this.codeEndAddr;
+    if (this.exitedCleanly) return true;
+    const rip = this.getRip();
+    return this.requireRet ? rip >= EXIT_SENTINEL_ADDR : rip >= this.codeEndAddr;
   }
 
   step(): boolean {
-    if (!this.isReady()) return true;
+    if (!this.isReady() || this.isDone()) return true;
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
 
+    if (this.requireRet && rip === endAddr) {
+      throw new CpuFault({ kind: "MISSING_RET", pc: rip });
+    }
     if (rip < endAddr) {
       this.exec(rip, endAddr, 1, false);
     }
-    return this.getRip() >= endAddr;
+    return this.isDone();
   }
 
   /**
@@ -370,10 +430,13 @@ export class CpuEmulator {
   }
 
   run(): boolean {
-    if (!this.isReady()) return true;
+    if (!this.isReady() || this.isDone()) return true;
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
 
+    if (this.requireRet && rip === endAddr) {
+      throw new CpuFault({ kind: "MISSING_RET", pc: rip });
+    }
     if (rip < endAddr) {
       this.exec(rip, endAddr, this.instructionLimit, true);
     }
@@ -381,8 +444,9 @@ export class CpuEmulator {
   }
 
   /**
-   * Continues execution until a breakpoint address is reached, `codeEndAddr`
-   * is reached, or `instructionLimit` instructions execute.
+   * Continues execution until a breakpoint address is reached, `CMAIN`
+   * returns via `ret` (or `codeEndAddr` when `requireRet` is false), or
+   * `instructionLimit` instructions execute.
    * If already paused on a breakpoint, executes that instruction first before
    * checking breakpoints again (so loops re-trigger on the next iteration).
    */
@@ -390,9 +454,14 @@ export class CpuEmulator {
     done: boolean;
     hitBreakpoint: boolean;
   } {
-    if (!this.isReady()) return { done: true, hitBreakpoint: false };
+    if (!this.isReady() || this.isDone()) {
+      return { done: true, hitBreakpoint: false };
+    }
     const startRip = this.getRip();
     const endAddr = this.codeEndAddr;
+    if (this.requireRet && startRip === endAddr) {
+      throw new CpuFault({ kind: "MISSING_RET", pc: startRip });
+    }
     if (startRip >= endAddr) return { done: true, hitBreakpoint: false };
 
     if (breakpointAddrs.size === 0) {

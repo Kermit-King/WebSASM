@@ -63,9 +63,16 @@ test("formatCpuFault produces friendly messages with line, address fallback, and
     12
   );
   assert.ok(recMsg.includes("infinite recursion"));
+
+  const missingRetMsg = formatCpuFault(
+    { kind: "MISSING_RET", pc: 0x100000 },
+    8
+  );
+  assert.ok(missingRetMsg.startsWith("Runtime error at line 8: Missing `ret`"));
+  assert.ok(missingRetMsg.includes("xor rax, rax"));
 });
 
-test("resolveFaultLine picks the last instruction line in the basic block for FETCH faults", () => {
+test("resolveFaultLine picks the last instruction line in the basic block for FETCH and MISSING_RET faults", () => {
   const addressToLine = {
     0x100000: 3,
     0x100004: 4,
@@ -84,4 +91,15 @@ test("resolveFaultLine picks the last instruction line in the basic block for FE
     addressToLine
   );
   assert.equal(line, 5);
+
+  const missingRetLine = resolveFaultLine(
+    {
+      kind: "MISSING_RET",
+      pc: 0x100000,
+      blockStart: 0x100000,
+      blockEnd: 0x10000a,
+    },
+    addressToLine
+  );
+  assert.equal(missingRetLine, 5);
 });

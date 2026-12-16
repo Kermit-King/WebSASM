@@ -124,7 +124,7 @@ test("CpuEmulator.readStack reflects pushed values live", async () => {
 
   const emu = new CpuEmulator();
   try {
-    await emu.load(code);
+    await emu.load(code, { requireRet: false });
     emu.run();
 
     const stack = emu.readStack(4);
