@@ -1,4 +1,5 @@
 import { CODE_ADDR, wasmAssetUrl, type ArchMode } from "./constants";
+import { generateLibcPrelude } from "./libc";
 import io32Inc from "./macros/io.inc?raw";
 import io64Inc from "./macros/io64.inc?raw";
 import { GLOBAL_MARKER, parseGlobalExports } from "./mapParser";
@@ -23,6 +24,7 @@ export function buildPrelude(arch: ArchMode = "x64"): string {
     "  [warning pop]",
     "%endmacro",
     "[warning +pp-macro-redef-multi]",
+    generateLibcPrelude(),
     "",
   ].join("\n");
 }

@@ -2,6 +2,10 @@ import MUnicorn from "@alexaltea/unicorn-js";
 import {
   CODE_ADDR,
   EXIT_SENTINEL_ADDR,
+  HEAP_ADDR,
+  HEAP_SIZE,
+  LIBC_STUB_ADDR,
+  LIBC_STUB_STRIDE,
   MEM_SIZE,
   RUN_INSTRUCTION_LIMIT,
   STACK_ADDR,
@@ -9,6 +13,7 @@ import {
   STEP_LINE_INSTRUCTION_LIMIT,
   wasmAssetUrl,
   WEBSASM_INT_EXIT,
+  WEBSASM_INT_LIBC,
   type ArchMode,
   type FpuRegisterEntry,
   type FpuState,
@@ -20,6 +25,12 @@ import {
   type CpuFaultInfo,
 } from "./diagnostics";
 import { attachIoHook, StdinBuffer, WEBSASM_INT_IO } from "./io";
+import {
+  getLibcStubEndAddress,
+  handleLibcCall,
+  HeapAllocator,
+  installLibcStubs,
+} from "./libc";
 import type { StackSlot } from "./memory";
 
 /**
@@ -175,6 +186,7 @@ export class CpuEmulator {
   private memFault: { type: number; addr: number; size: number } | null = null;
   private trapFault: CpuFaultInfo | null = null;
   private stdin = new StdinBuffer();
+  private heap = new HeapAllocator();
   private ioError: Error | null = null;
 
   isReady(): boolean {
@@ -214,16 +226,23 @@ export class CpuEmulator {
     this.trapFault = null;
     this.ioError = null;
     this.stdin.reset(options.stdin ?? "");
+    this.heap.reset();
 
     const ucMode = this.arch === "x86" ? this.uc.MODE_32 : this.uc.MODE_64;
     this.emu = new this.uc.Unicorn(this.uc.ARCH_X86, ucMode);
     this.emu.mem_map(CODE_ADDR, MEM_SIZE, this.uc.PROT_ALL);
+    this.emu.mem_map(
+      HEAP_ADDR,
+      HEAP_SIZE,
+      this.uc.PROT_READ | this.uc.PROT_WRITE
+    );
     this.emu.mem_map(
       STACK_ADDR,
       MEM_SIZE,
       this.uc.PROT_READ | this.uc.PROT_WRITE
     );
     this.emu.mem_write(CODE_ADDR, bytes);
+    installLibcStubs(this.emu);
     this.emu.mem_write(
       EXIT_SENTINEL_ADDR,
       new Uint8Array([0xcd, WEBSASM_INT_EXIT])
@@ -294,6 +313,33 @@ export class CpuEmulator {
     this.emu.hook_add(this.uc.HOOK_INTR, (_h: unknown, intno: number) => {
       if (intno === WEBSASM_INT_IO) return;
       const rip = this.getRip();
+      if (
+        intno === WEBSASM_INT_LIBC &&
+        rip >= LIBC_STUB_ADDR + 2 &&
+        rip <= getLibcStubEndAddress()
+      ) {
+        const stubStart = rip - 2;
+        if ((stubStart - LIBC_STUB_ADDR) % LIBC_STUB_STRIDE === 0) {
+          const fnIndex = (stubStart - LIBC_STUB_ADDR) / LIBC_STUB_STRIDE;
+          try {
+            handleLibcCall(this.uc, this.emu, this.arch, fnIndex, {
+              onStdout: (text) => options.onStdout?.(text),
+              stdin: this.stdin,
+              heap: this.heap,
+              onExit: () => {
+                this.exitedCleanly = true;
+                this.emu.emu_stop();
+              },
+              encodeFloat80,
+            });
+          } catch (err: unknown) {
+            this.ioError =
+              err instanceof Error ? err : new Error(String(err));
+            this.emu.emu_stop();
+          }
+          return;
+        }
+      }
       if (
         this.requireRet &&
         intno === WEBSASM_INT_EXIT &&

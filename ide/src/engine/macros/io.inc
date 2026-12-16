@@ -36,8 +36,8 @@
 ; --- Entry-Point / Compatibility Helpers ------------------------------------
 %define CMAIN main
 
-%macro CEXTERN 1
-    %error "CEXTERN is not supported in WebSASM zero-libc flat-binary mode"
+%macro CEXTERN 1+
+    extern %1
 %endmacro
 
 %macro ADD_VAL 2

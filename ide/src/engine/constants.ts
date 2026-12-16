@@ -7,7 +7,12 @@ import type {
 
 export const CODE_ADDR = 0x100000;
 export const STACK_ADDR = 0x700000;
+export const HEAP_ADDR = 0x400000;
 export const MEM_SIZE = 2 * 1024 * 1024;
+export const HEAP_SIZE = 2 * 1024 * 1024;
+export const LIBC_STUB_ADDR = CODE_ADDR + MEM_SIZE - 0x2000;
+export const LIBC_STUB_STRIDE = 16;
+export const WEBSASM_INT_LIBC = 0x82;
 export const EXIT_SENTINEL_ADDR = CODE_ADDR + MEM_SIZE - 0x1000;
 export const WEBSASM_INT_EXIT = 0xff;
 export const STACK_GUARD_BYTES = 0x10000;
