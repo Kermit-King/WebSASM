@@ -1,4 +1,4 @@
-import { MEM_SIZE } from "./constants";
+import { MEM_SIZE, type ArchMode } from "./constants";
 
 export type CpuFaultKind =
   | "READ_UNMAPPED"
@@ -21,6 +21,7 @@ export type CpuFaultKind =
 export interface CpuFaultInfo {
   kind: CpuFaultKind;
   pc: number;
+  arch?: ArchMode;
   memAddr?: number;
   memSize?: number;
   intno?: number;
@@ -109,8 +110,6 @@ const NULL_HINT =
   "The address is near 0 — this is a NULL pointer dereference. The register/variable used inside [ ] probably holds 0 or a plain number instead of an address.";
 const PTR_HINT =
   "Make sure the address inside [ ] points to a label in .data/.bss or to the stack. Remember: `mov rax, var` loads the address, `mov rax, [var]` loads the value.";
-const OS_HINT =
-  "Use io64.inc macros (PRINT_STRING, GET_DEC, ...) for I/O, and `ret` from CMAIN to exit.";
 const RET_HINT =
   "`ret` popped a bad return address — the stack is unbalanced. Make sure every `push` has a matching `pop` (and every `sub rsp` a matching `add rsp`) before `ret`.";
 const JUMP_HINT =
@@ -124,6 +123,11 @@ export function formatCpuFault(
   info: CpuFaultInfo,
   line: number | null
 ): string {
+  const is32 = info.arch === "x86";
+  const spName = is32 ? "ESP" : "RSP";
+  const axName = is32 ? "eax" : "rax";
+  const ioHeader = is32 ? "io.inc" : "io64.inc";
+  const osHint = `Use ${ioHeader} macros (PRINT_STRING, GET_DEC, ...) or CEXTERN for I/O, and \`ret\` from CMAIN to exit.`;
   const bytes = info.memSize ?? 0;
   let title: string;
   let description: string;
@@ -133,21 +137,27 @@ export function formatCpuFault(
     case "READ_UNMAPPED": {
       const addr = info.memAddr ?? 0;
       title = "Segmentation fault (invalid memory read)";
-      description = `Tried to read ${bytes} byte(s) from address ${hex(addr)}, which is not mapped memory.`;
-      hint = addr < 0x1000 ? NULL_HINT : PTR_HINT;
+      description =
+        info.memAddr !== undefined
+          ? `Tried to read ${bytes} byte(s) from address ${hex(addr)}, which is not mapped memory.`
+          : "Tried to read from an invalid or unmapped memory address.";
+      hint = info.memAddr !== undefined && addr < 0x1000 ? NULL_HINT : PTR_HINT;
       break;
     }
     case "WRITE_UNMAPPED": {
       const addr = info.memAddr ?? 0;
       title = "Segmentation fault (invalid memory write)";
-      description = `Tried to write ${bytes} byte(s) to address ${hex(addr)}, which is not mapped memory.`;
-      hint = addr < 0x1000 ? NULL_HINT : PTR_HINT;
+      description =
+        info.memAddr !== undefined
+          ? `Tried to write ${bytes} byte(s) to address ${hex(addr)}, which is not mapped memory.`
+          : "Tried to write to an invalid or unmapped memory address.";
+      hint = info.memAddr !== undefined && addr < 0x1000 ? NULL_HINT : PTR_HINT;
       break;
     }
     case "STACK_OVERFLOW": {
       const stackMiB = MEM_SIZE / (1024 * 1024);
       title = "Stack overflow";
-      description = `The stack grew past its ${stackMiB} MiB limit (RSP = ${hex(info.rsp)}).`;
+      description = `The stack grew past its ${stackMiB} MiB limit (${spName} = ${hex(info.rsp)}).`;
       hint =
         "This is usually caused by infinite or very deep recursion, or by `push` inside a loop without a matching `pop`.";
       break;
@@ -201,8 +211,8 @@ export function formatCpuFault(
       } else {
         title = `Unsupported interrupt (int 0x${intno.toString(16)})`;
         description =
-          "WebSASM runs without an operating system, so Linux/DOS interrupts are not available (interrupt 0x80 is reserved for io64.inc macros).";
-        hint = OS_HINT;
+          `WebSASM runs without an operating system, so Linux/DOS interrupts are not available (interrupt 0x80 is reserved for ${ioHeader} macros).`;
+        hint = osHint;
       }
       break;
     }
@@ -210,7 +220,7 @@ export function formatCpuFault(
       title = "Unsupported instruction: syscall";
       description =
         "WebSASM runs without an operating system, so Linux system calls are not available.";
-      hint = OS_HINT;
+      hint = osHint;
       break;
     }
     case "HALT": {
@@ -218,7 +228,7 @@ export function formatCpuFault(
       description =
         "A `hlt` instruction stopped the CPU before the program returned from CMAIN.";
       hint =
-        "End your program with `ret` from CMAIN (e.g. `xor rax, rax` then `ret`) instead of `hlt`.";
+        `End your program with \`ret\` from CMAIN (e.g. \`xor ${axName}, ${axName}\` then \`ret\`) instead of \`hlt\`.`;
       break;
     }
     case "MISSING_RET": {
@@ -226,7 +236,7 @@ export function formatCpuFault(
       description =
         "Execution reached the end of `section .text` without returning from `CMAIN`.";
       hint =
-        "End your program with `ret` (e.g. `xor rax, rax` followed by `ret`), just like in SASM.";
+        `End your program with \`ret\` (e.g. \`xor ${axName}, ${axName}\` followed by \`ret\`), just like in SASM.`;
       break;
     }
     case "INSTRUCTION_LIMIT": {

@@ -45,8 +45,16 @@ function evaluateWatches(
   if (!emulator.isReady()) return [];
   const readMemory = (addr: number, length: number) =>
     emulator.readMemory(addr, length);
+  const arch = emulator.getArch();
   return watchRequests.map((req) =>
-    evaluateWatchRequest(req, symbolMap, registers, readMemory, xmmRegisters)
+    evaluateWatchRequest(
+      req,
+      symbolMap,
+      registers,
+      readMemory,
+      xmmRegisters,
+      arch
+    )
   );
 }
 

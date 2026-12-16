@@ -1,4 +1,4 @@
-import type { XmmRegisterEntry } from "./constants";
+import type { ArchMode, XmmRegisterEntry } from "./constants";
 
 export type WatchSize = 1 | 2 | 4 | 8;
 export type WatchFormat =
@@ -260,7 +260,8 @@ export function evaluateWatchRequest(
   symbols: Record<string, number>,
   registers: Record<string, string>,
   readMemory: (addr: number, length: number) => Uint8Array,
-  xmmRegisters?: XmmRegisterEntry[]
+  xmmRegisters?: XmmRegisterEntry[],
+  arch: ArchMode = "x64"
 ): WatchValue {
   const trimmed = req.expr.trim();
   const count = clampArraySize(req.arraySize);
@@ -360,12 +361,17 @@ export function evaluateWatchRequest(
             );
       if (symKey !== undefined) {
         try {
-          const symBytes = readMemory(symbols[symKey]!, 8);
-          ptrVal = new DataView(
+          const ptrSize = arch === "x86" ? 4 : 8;
+          const symBytes = readMemory(symbols[symKey]!, ptrSize);
+          const dv = new DataView(
             symBytes.buffer,
             symBytes.byteOffset,
-            8
-          ).getBigUint64(0, true);
+            ptrSize
+          );
+          ptrVal =
+            ptrSize === 4
+              ? BigInt(dv.getUint32(0, true))
+              : dv.getBigUint64(0, true);
         } catch {
           return {
             id: req.id,

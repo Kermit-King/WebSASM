@@ -330,3 +330,199 @@ CMAIN:
     /unsupported extern symbol totally_fake_function/i
   );
 });
+
+test("CEXTERN abs and fabs assemble and execute, and x86 math pushes onto x87 stack", async () => {
+  const src64 = `
+%include "io64.inc"
+CEXTERN abs, fabs, printf
+section .data
+    fmt db "abs=%d fabs=%.1f", 0
+    negv dq -12.5
+section .text
+global CMAIN
+CMAIN:
+    mov rdi, -42
+    call abs
+    mov rsi, rax
+    movsd xmm0, [rel negv]
+    call fabs
+    lea rdi, [rel fmt]
+    mov eax, 1
+    call printf
+    xor eax, eax
+    ret
+`;
+  const r64 = await assembleAndRun(src64, "x64");
+  try {
+    assert.equal(r64.stdout, "abs=42 fabs=12.5");
+  } finally {
+    r64.emu.dispose();
+  }
+
+  // x86 math return must push onto x87 stack without clobbering live ST0
+  const src32 = `
+%include "io.inc"
+CEXTERN sqrt, printf
+section .data
+    v10 dq 10.0
+    v16 dq 16.0
+    fmt db "%.1f", 0
+section .bss
+    res resq 1
+section .text
+global CMAIN
+CMAIN:
+    fld qword [v10]
+    push dword [v16 + 4]
+    push dword [v16]
+    call sqrt
+    add esp, 8
+    faddp st1, st0
+    fstp qword [res]
+    push dword [res + 4]
+    push dword [res]
+    push fmt
+    call printf
+    add esp, 12
+    xor eax, eax
+    ret
+`;
+  const r32 = await assembleAndRun(src32, "x86");
+  try {
+    assert.equal(r32.stdout, "14.0");
+  } finally {
+    r32.emu.dispose();
+  }
+});
+
+test("stepIntoLine steps cleanly through CEXTERN calls, and allocator/memcpy guard invalid sizes", async () => {
+  const srcStep = `%include "io64.inc"
+CEXTERN printf
+section .data
+    msg db "ok", 0
+section .text
+global CMAIN
+CMAIN:
+    lea rdi, [rel msg]
+    xor eax, eax
+    call printf
+    xor eax, eax
+    ret
+`;
+  // Verify stepIntoLine does not fail with MISSING_RET on call printf
+  const createNasm = getNodeNasmFactory();
+  const stderr: string[] = [];
+  const nasm = await createNasm({
+    locateFile: (file: string) => path.join(wasmDir, file),
+    printErr: (line: string) => stderr.push(line),
+  });
+  const prelude = [
+    "BITS 64",
+    `ORG 0x${CODE_ADDR.toString(16)}`,
+    "[map all /out.map]",
+    "[warning -pp-macro-redef-multi]",
+    "%imacro global 1+",
+    "  [warning push]",
+    "  [warning +user]",
+    `  %warning ${GLOBAL_MARKER} %1`,
+    "  [warning pop]",
+    "%endmacro",
+    "[warning +pp-macro-redef-multi]",
+    generateLibcPrelude(),
+    "",
+  ].join("\n");
+  nasm.FS.writeFile("/prelude.inc", prelude);
+  nasm.FS.writeFile("/io64.inc", io64Inc);
+  nasm.FS.writeFile("/main.asm", srcStep);
+  assert.equal(
+    nasm.callMain(["-f", "bin", "-p", "/prelude.inc", "-l", "/out.lst", "/main.asm", "-o", "/out.bin"]),
+    0
+  );
+  const bytes = nasm.FS.readFile("/out.bin") as Uint8Array;
+  const listing = nasm.FS.readFile("/out.lst", { encoding: "utf8" }) as string;
+  const map = nasm.FS.readFile("/out.map", { encoding: "utf8" }) as string;
+  const mapInfo = parseMapFile(map);
+  const { entryAddr, codeEndAddr, sectionStarts } = resolveEntryAndBounds(
+    mapInfo,
+    bytes.length,
+    CODE_ADDR,
+    parseGlobalExports(stderr)
+  );
+  const addrToLine = parseListing(listing, CODE_ADDR, sectionStarts);
+  let out = "";
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(bytes, {
+      arch: "x64",
+      entryAddr,
+      codeEndAddr,
+      onStdout: (c) => {
+        out += c;
+      },
+    });
+    let steps = 0;
+    while (!emu.isDone() && steps < 20) {
+      emu.stepIntoLine(addrToLine);
+      steps++;
+    }
+    assert.equal(emu.isDone(), true);
+    assert.equal(out, "ok");
+  } finally {
+    emu.dispose();
+  }
+
+  // Huge malloc/calloc return NULL instead of wrapping, and non-UTF-8 strlen + %e formatting work
+  const srcEdge = `
+%include "io64.inc"
+CEXTERN malloc, calloc, strlen, printf
+section .data
+    raw  db 0xff, 0x00
+    fval dq 1230.0
+    fmt  db "m=%ld c=%ld len=%ld exp=%.2e", 0
+section .text
+global CMAIN
+CMAIN:
+    mov rdi, 0xffffffff
+    call malloc
+    mov r12, rax
+    mov rdi, 0x10000000
+    mov rsi, 16
+    call calloc
+    mov r13, rax
+    lea rdi, [rel raw]
+    call strlen
+    mov r14, rax
+    lea rdi, [rel fmt]
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, r14
+    movsd xmm0, [rel fval]
+    mov eax, 1
+    call printf
+    xor eax, eax
+    ret
+`;
+  const rEdge = await assembleAndRun(srcEdge, "x64");
+  try {
+    assert.equal(rEdge.stdout, "m=0 c=0 len=1 exp=1.23e+03");
+  } finally {
+    rEdge.emu.dispose();
+  }
+
+  // memcpy with -1 fails cleanly instead of hanging
+  const srcMemcpyNeg = `
+%include "io64.inc"
+CEXTERN memcpy
+section .data
+    buf times 8 db 0
+section .text
+global CMAIN
+CMAIN:
+    lea rdi, [rel buf]
+    lea rsi, [rel buf]
+    mov rdx, -1
+    call memcpy
+    ret
+`;
+  await assert.rejects(() => assembleAndRun(srcMemcpyNeg, "x64"), /invalid length/i);
+});

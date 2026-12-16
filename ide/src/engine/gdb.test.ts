@@ -99,6 +99,19 @@ test("GDB command engine supports inspection, examine memory, breakpoints, set, 
 
     // unknown command returns error
     assert.equal(executeGdbCommand("foobar", makeCtx()).isError, true);
+
+    // unmapped memory reads return clean errors without throwing
+    assert.equal(executeGdbCommand("x/4gx 0x0", makeCtx()).isError, true);
+    assert.equal(executeGdbCommand("p/s 0x0", makeCtx()).isError, true);
+
+    // p/s on literal hex address reads C string
+    assert.ok(executeGdbCommand(`p/s 0x${(CODE_ADDR + 0x12).toString(16)}`, makeCtx()).output.includes('"Hi!"'));
+
+    // 32-bit sub-registers and case-insensitive `b cmain` work in x64 mode
+    assert.ok(executeGdbCommand("i r eax", makeCtx()).output.includes("EAX"));
+    assert.ok(executeGdbCommand("p $eax", makeCtx()).output.includes("110"));
+    assert.ok(executeGdbCommand("x/2wx $esp", makeCtx()).output.includes("0x"));
+    assert.deepEqual(executeGdbCommand("b cmain", makeCtx()).breakpoints, [5]);
   } finally {
     emu.dispose();
   }

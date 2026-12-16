@@ -283,6 +283,9 @@
     %elifidni %3, al
         mov byte [rsp], al          ; patch low 8 bits of saved RAX
         pop rax                     ; restore upper 56 bits + new AL
+    %elifidni %3, ah
+        mov byte [rsp + 1], al      ; patch bits 8..15 of saved RAX
+        pop rax                     ; restore other bits + new AH
     %else
         %if %2 == 1
             mov byte %3, al
@@ -348,6 +351,9 @@
     %ifidni %1, al
         mov byte [rsp], al          ; patch low 8 bits of saved RAX
         pop rax                     ; restore upper 56 bits + new AL
+    %elifidni %1, ah
+        mov byte [rsp + 1], al      ; patch bits 8..15 of saved RAX
+        pop rax                     ; restore other bits + new AH
     %elifidni %1, rax
         movzx rax, al               ; zero-extend char into RAX
         add rsp, 8

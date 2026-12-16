@@ -261,6 +261,9 @@
     %elifidni %3, al
         mov byte [esp], al
         pop eax
+    %elifidni %3, ah
+        mov byte [esp + 1], al
+        pop eax
     %else
         %if %2 == 1
             mov byte %3, al
@@ -307,6 +310,9 @@
     %ifidni %1, al
         mov byte [esp], al
         pop eax
+    %elifidni %1, ah
+        mov byte [esp + 1], al
+        pop eax
     %elifidni %1, eax
         movzx eax, al
         add esp, 4
@@ -329,8 +335,8 @@
     push edi
     push esi
 
-    mov esi, %2
     mov edi, %1
+    mov esi, %2
     mov eax, SYS_GET_STRING
     int WEBSASM_INT_IO
 

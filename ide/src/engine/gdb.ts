@@ -80,13 +80,54 @@ function stripDollarRegisters(expr: string): string {
   return expr.replace(/\$([A-Za-z][A-Za-z0-9]*)/g, "$1");
 }
 
+const SUBREG_32_TO_64: Record<string, string> = {
+  EAX: "RAX",
+  EBX: "RBX",
+  RCX: "RCX",
+  ECX: "RCX",
+  EDX: "RDX",
+  ESI: "RSI",
+  EDI: "RDI",
+  EBP: "RBP",
+  ESP: "RSP",
+  EIP: "RIP",
+};
+
+function expandRegisterLookup(
+  registers: Record<string, string>,
+  arch: ArchMode
+): Record<string, string> {
+  if (arch === "x86") return registers;
+  const expanded: Record<string, string> = { ...registers };
+  for (const [sub32, full64] of Object.entries(SUBREG_32_TO_64)) {
+    if (sub32 !== full64 && registers[full64] !== undefined && expanded[sub32] === undefined) {
+      const low32 = BigInt.asUintN(32, BigInt(registers[full64]!));
+      expanded[sub32] = "0x" + low32.toString(16).padStart(8, "0");
+    }
+  }
+  return expanded;
+}
+
+function is32BitRegName(name: string): boolean {
+  const upper = name.replace(/^\$/, "").toUpperCase();
+  return (
+    upper in SUBREG_32_TO_64 &&
+    upper !== "RCX"
+  );
+}
+
 function resolveAddressExpr(
   expr: string,
   symbols: Record<string, number>,
-  registers: Record<string, string>
+  registers: Record<string, string>,
+  arch: ArchMode
 ): number | null {
   const cleaned = stripDollarRegisters(expr.trim()).replace(/^&/, "");
-  return resolveWatchAddress(cleaned, symbols, registers);
+  return resolveWatchAddress(
+    cleaned,
+    symbols,
+    expandRegisterLookup(registers, arch)
+  );
 }
 
 function formatScalarWithGdbFmt(
@@ -226,7 +267,7 @@ export function executeGdbCommand(
         targetLine = ctx.addressToLine[Number(addrVal)] ?? null;
       }
     } else {
-      const symName = rest === "CMAIN" ? "main" : rest;
+      const symName = rest.toUpperCase() === "CMAIN" ? "main" : rest;
       const addr =
         ctx.symbolMap[symName] ??
         ctx.symbolMap[rest] ??
@@ -268,11 +309,12 @@ export function executeGdbCommand(
       return { output: "Usage: d [line | all]", isError: true };
     }
     const line = parseInt(rest, 10);
+    const prevLen = ctx.breakpointLines.length;
     const nextLines = ctx.breakpointLines.filter((l) => l !== line);
     ctx.setBreakpointLines(nextLines);
     return {
       output:
-        nextLines.length < ctx.breakpointLines.length
+        nextLines.length < prevLen
           ? `Deleted breakpoint at line ${line}.`
           : `No breakpoint found at line ${line}.`,
       breakpoints: nextLines,
@@ -283,18 +325,22 @@ export function executeGdbCommand(
   if (cmd === "i" || cmd === "info") {
     const sub = (parts[1] ?? "").toLowerCase();
     if (sub === "r" || sub === "reg" || sub === "regs" || sub === "registers") {
-      const regs = ctx.emulator.getRegisters();
+      const baseRegs = ctx.emulator.getRegisters();
       const filters = parts.slice(2).map((r) => r.replace(/^\$/, "").toUpperCase());
+      const expanded = expandRegisterLookup(baseRegs, arch);
       const entries =
         filters.length > 0
-          ? Object.entries(regs).filter(([k]) => filters.includes(k))
-          : Object.entries(regs);
+          ? filters
+              .filter((f) => expanded[f] !== undefined)
+              .map((f): [string, string] => [f, expanded[f]!])
+          : Object.entries(baseRegs);
       if (entries.length === 0) {
         return { output: `Unknown register(s): ${parts.slice(2).join(" ")}`, isError: true };
       }
-      const lines = entries.map(
-        ([k, hex]) => `${k.padEnd(7)} ${hex}  (${BigInt.asIntN(wordBits, BigInt(hex)).toString(10)})`
-      );
+      const lines = entries.map(([k, hex]) => {
+        const bits: 32 | 64 = is32BitRegName(k) ? 32 : wordBits;
+        return `${k.padEnd(7)} ${hex}  (${BigInt.asIntN(bits, BigInt(hex)).toString(10)})`;
+      });
       return { output: lines.join("\n") };
     }
 
@@ -352,8 +398,9 @@ export function executeGdbCommand(
         isError: true,
       };
     }
+    const targetBits: 32 | 64 = is32BitRegName(regName) ? 32 : wordBits;
     return {
-      output: `$${regName.toLowerCase()} = ${formatScalarWithGdbFmt(val, "x", wordBits)} (${val.toString(10)})`,
+      output: `$${regName.toLowerCase()} = ${formatScalarWithGdbFmt(val, "x", targetBits)} (${BigInt.asIntN(targetBits, val).toString(10)})`,
       stateChanged: true,
     };
   }
@@ -365,18 +412,27 @@ export function executeGdbCommand(
       return { output: "Usage: p[/x|d|u|t|c|f|s] <expr>", isError: true };
     }
     const fmt = printMatch[1] ?? "d";
-    const regs = ctx.emulator.getRegisters();
+    const baseRegs = ctx.emulator.getRegisters();
+    const regs = expandRegisterLookup(baseRegs, arch);
     const cleaned = stripDollarRegisters(rest);
     const upper = cleaned.toUpperCase();
 
-    // Direct GPR
+    // Direct GPR (including 32-bit sub-registers in x64 mode)
     if (regs[upper] !== undefined) {
       const val = BigInt(regs[upper]!);
       if (fmt === "s") {
-        const str = readGdbCString(ctx.emulator, Number(val));
-        return { output: `0x${val.toString(16)} "${str}"` };
+        try {
+          const str = readGdbCString(ctx.emulator, Number(val));
+          return { output: `0x${val.toString(16)} "${str}"` };
+        } catch {
+          return {
+            output: `Cannot access memory at address 0x${val.toString(16)}.`,
+            isError: true,
+          };
+        }
       }
-      return { output: `${rest} = ${formatScalarWithGdbFmt(val, fmt, wordBits)}` };
+      const regBits: 32 | 64 = is32BitRegName(upper) ? 32 : wordBits;
+      return { output: `${rest} = ${formatScalarWithGdbFmt(val, fmt, regBits)}` };
     }
 
     // Direct XMM register
@@ -385,9 +441,11 @@ export function executeGdbCommand(
       const valStr =
         fmt === "x"
           ? xmm.hex
-          : fmt === "d" || fmt === "u"
+          : fmt === "d"
             ? `[${xmm.i32.join(", ")}]`
-            : `[${xmm.f64[0]}, ${xmm.f64[1]}]`;
+            : fmt === "u"
+              ? `[${xmm.i32.map((v) => v >>> 0).join(", ")}]`
+              : `[${xmm.f64[0]}, ${xmm.f64[1]}]`;
       return { output: `${rest} = ${valStr}` };
     }
 
@@ -399,35 +457,54 @@ export function executeGdbCommand(
 
     // Address-of symbol `&var`
     if (rest.startsWith("&")) {
-      const addr = resolveAddressExpr(rest, ctx.symbolMap, regs);
+      const addr = resolveAddressExpr(rest, ctx.symbolMap, baseRegs, arch);
       if (addr === null) {
         return { output: `Unknown symbol: "${rest.slice(1)}"`, isError: true };
       }
       return { output: `${rest} = 0x${addr.toString(16)}` };
     }
 
-    // Numeric literal
+    // Numeric literal (or `/s` C-string read at literal address)
     const lit = parseIntegerLiteral(rest);
     if (lit !== null) {
+      if (fmt === "s") {
+        const addrNum = Number(lit);
+        try {
+          const str = readGdbCString(ctx.emulator, addrNum);
+          return { output: `0x${addrNum.toString(16)} "${str}"` };
+        } catch {
+          return {
+            output: `Cannot access memory at address 0x${addrNum.toString(16)}.`,
+            isError: true,
+          };
+        }
+      }
       return { output: `${rest} = ${formatScalarWithGdbFmt(lit, fmt, wordBits)}` };
     }
 
     // Memory / symbol lookup
-    const addr = resolveAddressExpr(rest, ctx.symbolMap, regs);
+    const addr = resolveAddressExpr(rest, ctx.symbolMap, baseRegs, arch);
     if (addr === null) {
       return { output: `Cannot evaluate "${rest}".`, isError: true };
     }
-    if (fmt === "s") {
-      const str = readGdbCString(ctx.emulator, addr);
-      return { output: `0x${addr.toString(16)} "${str}"` };
+    try {
+      if (fmt === "s") {
+        const str = readGdbCString(ctx.emulator, addr);
+        return { output: `0x${addr.toString(16)} "${str}"` };
+      }
+      const bytes = ctx.emulator.readMemory(addr, wordSize);
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, wordSize);
+      const val =
+        wordSize === 4 ? BigInt(dv.getUint32(0, true)) : dv.getBigUint64(0, true);
+      return {
+        output: `${rest} (0x${addr.toString(16)}) = ${formatScalarWithGdbFmt(val, fmt, wordBits)}`,
+      };
+    } catch {
+      return {
+        output: `Cannot access memory at address 0x${addr.toString(16)}.`,
+        isError: true,
+      };
     }
-    const bytes = ctx.emulator.readMemory(addr, wordSize);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset, wordSize);
-    const val =
-      wordSize === 4 ? BigInt(dv.getUint32(0, true)) : dv.getBigUint64(0, true);
-    return {
-      output: `${rest} (0x${addr.toString(16)}) = ${formatScalarWithGdbFmt(val, fmt, wordBits)}`,
-    };
   }
 
   // `x/[N][fmt][size]` or `x/[N][size][fmt]` (e.g. `x/4gx $rsp` or `x/4xg $rsp`)
@@ -453,45 +530,52 @@ export function executeGdbCommand(
     const elemSize: WatchSize = sizeMap[sizeChar] ?? 4;
 
     const regs = ctx.emulator.getRegisters();
-    const addr = resolveAddressExpr(rest, ctx.symbolMap, regs);
+    const addr = resolveAddressExpr(rest, ctx.symbolMap, regs, arch);
     if (addr === null) {
       return { output: `Cannot resolve address "${rest}".`, isError: true };
     }
 
-    if (fmtChar === "s") {
-      const lines: string[] = [];
-      let cursor = addr;
-      for (let i = 0; i < count; i++) {
-        const str = readGdbCString(ctx.emulator, cursor);
-        lines.push(`0x${cursor.toString(16)}: "${str}"`);
-        cursor += new TextEncoder().encode(str).length + 1;
+    try {
+      if (fmtChar === "s") {
+        const lines: string[] = [];
+        let cursor = addr;
+        for (let i = 0; i < count; i++) {
+          const str = readGdbCString(ctx.emulator, cursor);
+          lines.push(`0x${cursor.toString(16)}: "${str}"`);
+          cursor += new TextEncoder().encode(str).length + 1;
+        }
+        return { output: lines.join("\n") };
       }
-      return { output: lines.join("\n") };
-    }
 
-    const fmtMap: Record<string, WatchFormat> = {
-      x: "hex",
-      d: "int",
-      u: "uint",
-      t: "bin",
-      c: "char",
-      f: "float",
-    };
-    const watchFmt: WatchFormat = fmtMap[fmtChar] ?? "hex";
-    const bytes = ctx.emulator.readMemory(addr, elemSize * count);
-    const itemsPerRow = elemSize === 8 ? 2 : elemSize === 1 ? 8 : 4;
-    const rows: string[] = [];
-    for (let i = 0; i < count; i += itemsPerRow) {
-      const rowCount = Math.min(itemsPerRow, count - i);
-      const rowAddr = addr + i * elemSize;
-      const vals: string[] = [];
-      for (let j = 0; j < rowCount; j++) {
-        const slice = bytes.subarray((i + j) * elemSize, (i + j + 1) * elemSize);
-        vals.push(formatMemoryBytes(slice, elemSize, watchFmt, 1));
+      const fmtMap: Record<string, WatchFormat> = {
+        x: "hex",
+        d: "int",
+        u: "uint",
+        t: "bin",
+        c: "char",
+        f: "float",
+      };
+      const watchFmt: WatchFormat = fmtMap[fmtChar] ?? "hex";
+      const bytes = ctx.emulator.readMemory(addr, elemSize * count);
+      const itemsPerRow = elemSize === 8 ? 2 : elemSize === 1 ? 8 : 4;
+      const rows: string[] = [];
+      for (let i = 0; i < count; i += itemsPerRow) {
+        const rowCount = Math.min(itemsPerRow, count - i);
+        const rowAddr = addr + i * elemSize;
+        const vals: string[] = [];
+        for (let j = 0; j < rowCount; j++) {
+          const slice = bytes.subarray((i + j) * elemSize, (i + j + 1) * elemSize);
+          vals.push(formatMemoryBytes(slice, elemSize, watchFmt, 1));
+        }
+        rows.push(`0x${rowAddr.toString(16)}:  ${vals.join("  ")}`);
       }
-      rows.push(`0x${rowAddr.toString(16)}:  ${vals.join("  ")}`);
+      return { output: rows.join("\n") };
+    } catch {
+      return {
+        output: `Cannot access memory at address 0x${addr.toString(16)}.`,
+        isError: true,
+      };
     }
-    return { output: rows.join("\n") };
   }
 
   return {

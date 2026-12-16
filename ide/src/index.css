@@ -219,3 +219,23 @@ body,
 .ui-btn:hover {
   border-color: var(--btn-hover-border);
 }
+
+.ui-input,
+.ui-select {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  outline: none;
+}
+
+.ui-input:focus,
+.ui-select:focus {
+  border-color: var(--text-accent);
+}
+
+.ui-input:disabled,
+.ui-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

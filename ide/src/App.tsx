@@ -143,6 +143,22 @@ export default function App() {
   }, []);
 
   const runGdbCommand = useCallback((command: string) => {
+    const cmdHead = command.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    if (
+      cmdHead === "c" ||
+      cmdHead === "cont" ||
+      cmdHead === "continue" ||
+      cmdHead === "n" ||
+      cmdHead === "next" ||
+      cmdHead === "s" ||
+      cmdHead === "step" ||
+      cmdHead === "ni" ||
+      cmdHead === "nexti" ||
+      cmdHead === "si" ||
+      cmdHead === "stepi"
+    ) {
+      setIsRunning(true);
+    }
     workerRef.current?.postMessage({
       type: "GDB_COMMAND",
       command,
@@ -501,6 +517,9 @@ export default function App() {
         );
       }
       setDebugTabId(activeTab.id);
+      setRegisters({});
+      setXmmRegisters([]);
+      setFpuState(null);
       setGdbLogs([]);
       showDebugPanels();
       setStdout("");
@@ -833,6 +852,7 @@ export default function App() {
       editorsMapRef.current.delete(panel.id);
       activeDecorationsMapRef.current.delete(panel.id);
       bpDecorationsMapRef.current.delete(panel.id);
+      setDebugTabId((curr) => (curr === panel.id ? null : curr));
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.id !== panel.id);
         setActiveTabId((curr) =>

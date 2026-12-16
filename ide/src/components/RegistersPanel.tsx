@@ -48,11 +48,13 @@ export function RegistersPanel(_props: IDockviewPanelProps) {
     padding: "2px 8px",
     fontSize: "11px",
     fontFamily: "var(--sans)",
-    fontWeight: selected ? 600 : 400,
+    fontWeight: selected ? 700 : 400,
     borderRadius: "4px",
-    border: "1px solid var(--border-color)",
-    background: selected ? "var(--text-accent)" : "var(--bg-input)",
-    color: selected ? "#ffffff" : "var(--text-primary)",
+    border: selected
+      ? "1px solid var(--text-primary)"
+      : "1px solid var(--border-color)",
+    background: selected ? "var(--bg-panel)" : "var(--bg-input)",
+    color: selected ? "var(--text-accent)" : "var(--text-primary)",
     cursor: "pointer",
   });
 

@@ -131,6 +131,23 @@ test("evaluateWatchRequest distinguishes isAddress true vs false and errors on n
     ]
   );
   assert.equal(xmmWatch.value, "3.5");
+
+  // x86 32-bit pointer dereference reads 4 bytes (ignores adjacent 4 bytes)
+  const ptr32WithNeighbor = new Uint8Array(8);
+  const dv32 = new DataView(ptr32WithNeighbor.buffer);
+  dv32.setUint32(0, 0x100060, true);
+  dv32.setUint32(4, 0x12345678, true);
+  ram.set(0x100070, ptr32WithNeighbor);
+  const ptr32Watch = evaluateWatchRequest(
+    { id: "7", expr: "ptr32", size: 4, format: "int", arraySize: 1, isAddress: true },
+    { ...symbols, ptr32: 0x100070 },
+    regs,
+    readMem,
+    undefined,
+    "x86"
+  );
+  assert.equal(ptr32Watch.value, "42");
+  assert.equal(ptr32Watch.address, "0x100060");
 });
 
 test("CpuEmulator.readStack reflects pushed values live", async () => {

@@ -9,7 +9,18 @@ import {
 import { readNullTerminatedString, StdinBuffer } from "./io";
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
+const MAX_MEM_OP = 4 * 1024 * 1024;
+const MAX_CSTR_LEN = 65_536;
+
+function readCStringBytes(emu: any, addr: number): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < MAX_CSTR_LEN; i++) {
+    const b = (emu.mem_read(addr + i, 1) as Uint8Array)[0]!;
+    if (b === 0) return new Uint8Array(out);
+    out.push(b);
+  }
+  throw new Error(`String exceeded maximum length (${MAX_CSTR_LEN} bytes) without null terminator`);
+}
 
 export const LIBC_FUNCTIONS = [
   "printf",
@@ -80,7 +91,13 @@ export function generateLibcPrelude(): string {
     "    %ifdef __WEBSASM_LIBC_%1",
     "      %ifndef __WEBSASM_EXTERN_DONE_%1",
     "        %define __WEBSASM_EXTERN_DONE_%1",
-    "        %1 equ __WEBSASM_LIBC_%1",
+    "        %ifidni %1, abs",
+    "          %define abs __WEBSASM_LIBC_abs",
+    "        %elifidni %1, fabs",
+    "          %define fabs __WEBSASM_LIBC_fabs",
+    "        %else",
+    "          %1 equ __WEBSASM_LIBC_%1",
+    "        %endif",
     "      %endif",
     "    %else",
     "      %error Linker error: unsupported extern symbol %1",
@@ -120,7 +137,15 @@ export class HeapAllocator {
   }
 
   malloc(requestedSize: number): number {
-    const size = Math.max(16, (Math.max(1, requestedSize) + 15) & ~15);
+    if (
+      !Number.isFinite(requestedSize) ||
+      requestedSize < 0 ||
+      requestedSize > HEAP_SIZE
+    ) {
+      return 0;
+    }
+    const size = Math.max(16, Math.ceil(Math.max(1, requestedSize) / 16) * 16);
+    if (size > HEAP_SIZE) return 0;
     for (let i = 0; i < this.freeList.length; i++) {
       const block = this.freeList[i]!;
       if (block.size >= size) {
@@ -271,7 +296,25 @@ function writeDoubleReturn(
   encodeFloat80: (v: number) => Uint8Array
 ): void {
   if (arch === "x86") {
-    // cdecl returns doubles in x87 ST0
+    // cdecl returns doubles by pushing onto the x87 FPU stack (ST0)
+    const fpswB = emu.reg_read(uc.X86_REG_FPSW, 2) as Uint8Array;
+    const fpsw = fpswB[0]! | (fpswB[1]! << 8);
+    const top = (fpsw >> 11) & 7;
+    const newTop = (top - 1) & 7;
+    const newFpsw = (fpsw & ~(7 << 11)) | (newTop << 11);
+    emu.reg_write(
+      uc.X86_REG_FPSW,
+      new Uint8Array([newFpsw & 0xff, (newFpsw >> 8) & 0xff])
+    );
+
+    const fptagB = emu.reg_read(uc.X86_REG_FPTAG, 2) as Uint8Array;
+    const fptag = fptagB[0]! | (fptagB[1]! << 8);
+    const newFptag = fptag & ~(3 << (newTop * 2));
+    emu.reg_write(
+      uc.X86_REG_FPTAG,
+      new Uint8Array([newFptag & 0xff, (newFptag >> 8) & 0xff])
+    );
+
     emu.reg_write(uc.X86_REG_ST0, encodeFloat80(value));
   } else {
     const buf = new Uint8Array(16);
@@ -436,6 +479,10 @@ function formatPrintf(
         const val = readUnsigned();
         let digits = val.toString(8);
         const prefix = altForm && val !== 0n ? "0" : "";
+        if (precision !== null) {
+          digits = digits.padStart(precision, "0");
+          zeroPad = false;
+        }
         out += padField(digits, width, leftAlign, zeroPad, prefix);
         break;
       }
@@ -478,7 +525,9 @@ function formatPrintf(
         } else if (spec === "f" || spec === "F") {
           body = absVal.toFixed(prec);
         } else if (spec === "e" || spec === "E") {
-          body = absVal.toExponential(prec);
+          body = absVal
+            .toExponential(prec)
+            .replace(/e([+-])(\d)$/, "e$10$2");
           if (spec === "E") body = body.toUpperCase();
         } else {
           body = Number(absVal.toPrecision(Math.max(1, prec))).toString();
@@ -768,6 +817,15 @@ export function handleLibcCall(
       const count = Number(args.readInt());
       const elemSize = Number(args.readInt());
       const total = count * elemSize;
+      if (
+        !Number.isFinite(total) ||
+        count < 0 ||
+        elemSize < 0 ||
+        total > HEAP_SIZE
+      ) {
+        writeIntReturn(uc, emu, arch, 0n);
+        return;
+      }
       const ptr = ctx.heap.malloc(total);
       if (ptr !== 0 && total > 0) {
         emu.mem_write(ptr, new Uint8Array(total));
@@ -811,6 +869,9 @@ export function handleLibcCall(
       const dest = args.readPtr();
       const src = args.readPtr();
       const n = Number(args.readInt());
+      if (!Number.isFinite(n) || n < 0 || n > MAX_MEM_OP) {
+        throw new Error(`${name}: invalid length ${n}`);
+      }
       if (n > 0) {
         const bytes = new Uint8Array(emu.mem_read(src, n) as Uint8Array);
         emu.mem_write(dest, bytes);
@@ -823,6 +884,9 @@ export function handleLibcCall(
       const dest = args.readPtr();
       const val = Number(args.readInt() & 0xffn);
       const n = Number(args.readInt());
+      if (!Number.isFinite(n) || n < 0 || n > MAX_MEM_OP) {
+        throw new Error(`memset: invalid length ${n}`);
+      }
       if (n > 0) {
         const buf = new Uint8Array(n);
         buf.fill(val);
@@ -836,6 +900,9 @@ export function handleLibcCall(
       const aPtr = args.readPtr();
       const bPtr = args.readPtr();
       const n = Number(args.readInt());
+      if (!Number.isFinite(n) || n < 0 || n > MAX_MEM_OP) {
+        throw new Error(`memcmp: invalid length ${n}`);
+      }
       const a = n > 0 ? (emu.mem_read(aPtr, n) as Uint8Array) : new Uint8Array(0);
       const b = n > 0 ? (emu.mem_read(bPtr, n) as Uint8Array) : new Uint8Array(0);
       let diff = 0;
@@ -851,14 +918,14 @@ export function handleLibcCall(
 
     case "strlen": {
       const ptr = args.readPtr();
-      const str = readNullTerminatedString(emu, ptr);
-      writeIntReturn(uc, emu, arch, BigInt(textEncoder.encode(str).length));
+      const bytes = readCStringBytes(emu, ptr);
+      writeIntReturn(uc, emu, arch, BigInt(bytes.length));
       return;
     }
 
     case "strcmp": {
-      const a = textEncoder.encode(readNullTerminatedString(emu, args.readPtr()));
-      const b = textEncoder.encode(readNullTerminatedString(emu, args.readPtr()));
+      const a = readCStringBytes(emu, args.readPtr());
+      const b = readCStringBytes(emu, args.readPtr());
       const len = Math.max(a.length, b.length);
       let diff = 0;
       for (let i = 0; i < len; i++) {
@@ -874,9 +941,12 @@ export function handleLibcCall(
     }
 
     case "strncmp": {
-      const a = textEncoder.encode(readNullTerminatedString(emu, args.readPtr()));
-      const b = textEncoder.encode(readNullTerminatedString(emu, args.readPtr()));
+      const a = readCStringBytes(emu, args.readPtr());
+      const b = readCStringBytes(emu, args.readPtr());
       const n = Number(args.readInt());
+      if (!Number.isFinite(n) || n < 0 || n > MAX_MEM_OP) {
+        throw new Error(`strncmp: invalid length ${n}`);
+      }
       let diff = 0;
       for (let i = 0; i < n; i++) {
         const av = a[i] ?? 0;
@@ -893,16 +963,21 @@ export function handleLibcCall(
 
     case "strcpy": {
       const dest = args.readPtr();
-      const src = readNullTerminatedString(emu, args.readPtr());
-      writeCString(emu, dest, src);
+      const srcBytes = readCStringBytes(emu, args.readPtr());
+      const out = new Uint8Array(srcBytes.length + 1);
+      out.set(srcBytes, 0);
+      emu.mem_write(dest, out);
       writeIntReturn(uc, emu, arch, BigInt(dest));
       return;
     }
 
     case "strncpy": {
       const dest = args.readPtr();
-      const src = textEncoder.encode(readNullTerminatedString(emu, args.readPtr()));
+      const src = readCStringBytes(emu, args.readPtr());
       const n = Number(args.readInt());
+      if (!Number.isFinite(n) || n < 0 || n > MAX_MEM_OP) {
+        throw new Error(`strncpy: invalid length ${n}`);
+      }
       const buf = new Uint8Array(Math.max(0, n));
       buf.set(src.subarray(0, n), 0);
       if (n > 0) emu.mem_write(dest, buf);
@@ -912,9 +987,12 @@ export function handleLibcCall(
 
     case "strcat": {
       const dest = args.readPtr();
-      const destStr = readNullTerminatedString(emu, dest);
-      const srcStr = readNullTerminatedString(emu, args.readPtr());
-      writeCString(emu, dest, destStr + srcStr);
+      const destBytes = readCStringBytes(emu, dest);
+      const srcBytes = readCStringBytes(emu, args.readPtr());
+      const out = new Uint8Array(destBytes.length + srcBytes.length + 1);
+      out.set(destBytes, 0);
+      out.set(srcBytes, destBytes.length);
+      emu.mem_write(dest, out);
       writeIntReturn(uc, emu, arch, BigInt(dest));
       return;
     }
@@ -922,7 +1000,7 @@ export function handleLibcCall(
     case "strchr": {
       const ptr = args.readPtr();
       const target = Number(args.readInt() & 0xffn);
-      const strBytes = textEncoder.encode(readNullTerminatedString(emu, ptr));
+      const strBytes = readCStringBytes(emu, ptr);
       if (target === 0) {
         writeIntReturn(uc, emu, arch, BigInt(ptr + strBytes.length));
         return;
@@ -999,6 +1077,3 @@ export function handleLibcCall(
     }
   }
 }
-
-// Keep unused reference lint clean if decoder needed
-void textDecoder;

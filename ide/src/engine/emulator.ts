@@ -201,6 +201,10 @@ export class CpuEmulator {
     return this.arch === "x86" ? 4 : 8;
   }
 
+  private isInLibcStub(addr: number): boolean {
+    return addr >= LIBC_STUB_ADDR && addr < getLibcStubEndAddress();
+  }
+
   async load(
     bytes: Uint8Array,
     options: EmulatorLoadOptions = {}
@@ -333,8 +337,32 @@ export class CpuEmulator {
               encodeFloat80,
             });
           } catch (err: unknown) {
-            this.ioError =
-              err instanceof Error ? err : new Error(String(err));
+            const callerRet = this.safeReadWord(this.getRsp());
+            const callerPc =
+              callerRet !== null && callerRet > CODE_ADDR
+                ? callerRet - 1
+                : rip;
+            const parsed = parseUnicornError(err);
+            if (
+              parsed.kind === "READ_UNMAPPED" ||
+              parsed.kind === "WRITE_UNMAPPED" ||
+              parsed.kind === "READ_PROT" ||
+              parsed.kind === "WRITE_PROT"
+            ) {
+              this.trapFault = {
+                kind: parsed.kind,
+                pc: callerPc,
+                arch: this.arch,
+                detail: parsed.detail,
+              };
+            } else {
+              this.trapFault = {
+                kind: "IO_ERROR",
+                pc: callerPc,
+                arch: this.arch,
+                detail: err instanceof Error ? err.message : String(err),
+              };
+            }
             this.emu.emu_stop();
           }
           return;
@@ -466,7 +494,7 @@ export class CpuEmulator {
     const trapFault = this.trapFault as CpuFaultInfo | null;
     if (trapFault) {
       this.trapFault = null;
-      throw new CpuFault(trapFault);
+      throw new CpuFault({ ...trapFault, arch: this.arch });
     }
 
     const ioErr = this.ioError as Error | null;
@@ -475,6 +503,7 @@ export class CpuEmulator {
       throw new CpuFault({
         kind: "IO_ERROR",
         pc: this.trapInstructionAddr(this.getRip()),
+        arch: this.arch,
         detail: ioErr.message,
       });
     }
@@ -485,7 +514,7 @@ export class CpuEmulator {
 
     if (this.requireRet && rip === this.codeEndAddr) {
       if (this.executedTrailingHlt) {
-        throw new CpuFault({ kind: "HALT", pc: rip - 1 });
+        throw new CpuFault({ kind: "HALT", pc: rip - 1, arch: this.arch });
       }
       if (
         this.lastBlockEnd === this.codeEndAddr &&
@@ -497,6 +526,7 @@ export class CpuEmulator {
           pc: this.lastBlockStart,
           blockStart: this.lastBlockStart,
           blockEnd: this.lastBlockEnd,
+          arch: this.arch,
         });
       }
       throw new CpuFault({
@@ -505,6 +535,7 @@ export class CpuEmulator {
           this.codeEndAddr > CODE_ADDR
             ? this.codeEndAddr - 1
             : this.codeEndAddr,
+        arch: this.arch,
       });
     }
 
@@ -520,7 +551,7 @@ export class CpuEmulator {
     }
 
     if (this.lastBlockEnd === rip && this.readByte(rip - 1) === 0xf4) {
-      throw new CpuFault({ kind: "HALT", pc: rip - 1 });
+      throw new CpuFault({ kind: "HALT", pc: rip - 1, arch: this.arch });
     }
 
     const rsp = this.getRsp();
@@ -530,6 +561,7 @@ export class CpuEmulator {
       instructionLimit: count,
       rsp,
       stackGrowthBytes: Math.max(0, this.initialRsp - rsp),
+      arch: this.arch,
     });
   }
 
@@ -542,6 +574,7 @@ export class CpuEmulator {
       pc: rip,
       detail: parsed.detail,
       rsp,
+      arch: this.arch,
     };
 
     if (this.memFault) {
@@ -583,10 +616,10 @@ export class CpuEmulator {
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
 
-    if (this.requireRet && rip >= endAddr) {
-      throw new CpuFault({ kind: "MISSING_RET", pc: rip });
+    if (this.requireRet && rip >= endAddr && !this.isInLibcStub(rip)) {
+      throw new CpuFault({ kind: "MISSING_RET", pc: rip, arch: this.arch });
     }
-    if (rip < endAddr) {
+    if (rip < endAddr || this.isInLibcStub(rip)) {
       this.exec(rip, endAddr, 1, false);
     }
     return this.isDone();
@@ -686,10 +719,10 @@ export class CpuEmulator {
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
 
-    if (this.requireRet && rip >= endAddr) {
-      throw new CpuFault({ kind: "MISSING_RET", pc: rip });
+    if (this.requireRet && rip >= endAddr && !this.isInLibcStub(rip)) {
+      throw new CpuFault({ kind: "MISSING_RET", pc: rip, arch: this.arch });
     }
-    if (rip < endAddr) {
+    if (rip < endAddr || this.isInLibcStub(rip)) {
       this.exec(rip, endAddr, this.instructionLimit, true);
     }
     return true;
@@ -711,10 +744,12 @@ export class CpuEmulator {
     }
     const startRip = this.getRip();
     const endAddr = this.codeEndAddr;
-    if (this.requireRet && startRip >= endAddr) {
-      throw new CpuFault({ kind: "MISSING_RET", pc: startRip });
+    if (this.requireRet && startRip >= endAddr && !this.isInLibcStub(startRip)) {
+      throw new CpuFault({ kind: "MISSING_RET", pc: startRip, arch: this.arch });
     }
-    if (startRip >= endAddr) return { done: true, hitBreakpoint: false };
+    if (startRip >= endAddr && !this.isInLibcStub(startRip)) {
+      return { done: true, hitBreakpoint: false };
+    }
 
     if (breakpointAddrs.size === 0) {
       this.run();

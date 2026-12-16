@@ -116,7 +116,8 @@ export function loadInitialTabs(): EditorTab[] {
     // Fall through to legacy/default single tab
   }
 
-  const legacyCode = readStorage(STORAGE_KEYS.code, NEW_FILE_TEMPLATE);
+  const defaultTemplate = getNewFileTemplate(loadInitialArch());
+  const legacyCode = readStorage(STORAGE_KEYS.code, defaultTemplate);
   const legacyName = readStorage(STORAGE_KEYS.fileName, "main.asm");
   return [
     {
@@ -158,6 +159,32 @@ export function ensureDebugPrologue(
     arch === "x86"
       ? "    mov ebp, esp ; for correct debugging"
       : "    mov rbp, rsp ; for correct debugging";
+
+  const cmainLine = lines[cmainIdx]!;
+  const labelMatch = cmainLine.match(/^(\s*(?:CMAIN|main)\s*:)(.*)$/i);
+  const inlineRemainder = labelMatch?.[2]?.replace(/;.*$/, "").trim() ?? "";
+
+  if (inlineRemainder) {
+    if (prologueRe.test(inlineRemainder)) {
+      return { source, breakpoints, inserted: false };
+    }
+    const insertLineNum = cmainIdx + 2;
+    lines.splice(
+      cmainIdx,
+      1,
+      labelMatch![1]!,
+      prologueLine,
+      `    ${labelMatch![2]!.trim()}`
+    );
+    const shiftedBreakpoints = breakpoints.map((line) =>
+      line >= insertLineNum ? line + 2 : line
+    );
+    return {
+      source: lines.join("\n"),
+      breakpoints: shiftedBreakpoints,
+      inserted: true,
+    };
+  }
 
   for (let i = cmainIdx + 1; i < lines.length; i++) {
     const trimmed = lines[i]!.trim();
