@@ -4,6 +4,14 @@ A **100% client-side, zero-backend** browser-based x86-64 assembly IDE inspired 
 
 **Live Demo:** [https://kermit-king.github.io/WebSASM/](https://kermit-king.github.io/WebSASM/)
 
+![WebSASM interactive debugger with breakpoints, live x86-64 registers, and Memory & Watch](docs/screenshots/debugger.png)
+
+*Interactive debugging in Light Mode — breakpoints, live 24-register inspection, and Memory & Watch.*
+
+![WebSASM Dark Mode with friendly runtime crash diagnostics in the Build Log](docs/screenshots/diagnostics-dark.png)
+
+*Dark Mode with friendly runtime crash diagnostics and hints in the Build Log.*
+
 ---
 
 ## Features
