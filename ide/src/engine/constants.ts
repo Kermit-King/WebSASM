@@ -8,7 +8,8 @@ import type {
 export const CODE_ADDR = 0x100000;
 export const STACK_ADDR = 0x700000;
 export const MEM_SIZE = 2 * 1024 * 1024;
-export const RUN_INSTRUCTION_LIMIT = 100_000;
+export const STACK_GUARD_BYTES = 0x10000;
+export const RUN_INSTRUCTION_LIMIT = 5_000_000;
 export const STEP_LINE_INSTRUCTION_LIMIT = 10_000;
 
 export function wasmAssetUrl(file: string): string {

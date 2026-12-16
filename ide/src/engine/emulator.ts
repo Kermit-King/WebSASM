@@ -4,10 +4,16 @@ import {
   MEM_SIZE,
   RUN_INSTRUCTION_LIMIT,
   STACK_ADDR,
+  STACK_GUARD_BYTES,
   STEP_LINE_INSTRUCTION_LIMIT,
   wasmAssetUrl,
 } from "./constants";
-import { attachIoHook, StdinBuffer } from "./io";
+import {
+  CpuFault,
+  parseUnicornError,
+  type CpuFaultInfo,
+} from "./diagnostics";
+import { attachIoHook, StdinBuffer, WEBSASM_INT_IO } from "./io";
 import type { StackSlot } from "./memory";
 
 export interface EmulatorLoadOptions {
@@ -15,6 +21,7 @@ export interface EmulatorLoadOptions {
   onStdout?: (text: string) => void;
   entryAddr?: number;
   codeEndAddr?: number;
+  instructionLimit?: number;
 }
 
 /**
@@ -25,6 +32,12 @@ export class CpuEmulator {
   private emu: any = null;
   private entryAddr = CODE_ADDR;
   private codeEndAddr = CODE_ADDR;
+  private initialRsp = 0;
+  private instructionLimit = RUN_INSTRUCTION_LIMIT;
+  private lastBlockStart = -1;
+  private lastBlockEnd = -1;
+  private memFault: { type: number; addr: number; size: number } | null = null;
+  private trapFault: CpuFaultInfo | null = null;
   private stdin = new StdinBuffer();
   private ioError: Error | null = null;
 
@@ -46,6 +59,11 @@ export class CpuEmulator {
 
     this.entryAddr = options.entryAddr ?? CODE_ADDR;
     this.codeEndAddr = options.codeEndAddr ?? CODE_ADDR + bytes.length;
+    this.instructionLimit = options.instructionLimit ?? RUN_INSTRUCTION_LIMIT;
+    this.lastBlockStart = -1;
+    this.lastBlockEnd = -1;
+    this.memFault = null;
+    this.trapFault = null;
     this.ioError = null;
     this.stdin.reset(options.stdin ?? "");
 
@@ -62,6 +80,7 @@ export class CpuEmulator {
     // cleanly terminates execution instead of jumping to 0x0.
     const stackTop = STACK_ADDR + MEM_SIZE - 0x1000;
     const initialRsp = stackTop - 8;
+    this.initialRsp = initialRsp;
     const retAddrBuf = new Uint8Array(8);
     new DataView(retAddrBuf.buffer).setBigUint64(
       0,
@@ -80,6 +99,62 @@ export class CpuEmulator {
         this.ioError = err;
       },
     });
+
+    this.emu.hook_add(
+      this.uc.HOOK_BLOCK,
+      (_h: unknown, addr: number | bigint, size: number | bigint) => {
+        const a = Number(addr);
+        this.lastBlockStart = a;
+        this.lastBlockEnd = a + Number(size);
+      }
+    );
+
+    this.emu.hook_add(
+      this.uc.HOOK_MEM_UNMAPPED | this.uc.HOOK_MEM_PROT,
+      (
+        _h: unknown,
+        type: number,
+        addr: number | bigint,
+        size: number | bigint
+      ) => {
+        this.memFault = {
+          type: Number(type),
+          addr: Number(addr),
+          size: Number(size),
+        };
+        return false;
+      }
+    );
+
+    this.emu.hook_add(this.uc.HOOK_INTR, (_h: unknown, intno: number) => {
+      if (intno === WEBSASM_INT_IO) return;
+      const rip = this.getRip();
+      this.trapFault =
+        intno === 0
+          ? { kind: "DIVIDE_ERROR", pc: rip }
+          : {
+              kind: "INTERRUPT",
+              pc: this.trapInstructionAddr(rip),
+              intno,
+            };
+      this.emu.emu_stop();
+    });
+
+    try {
+      this.emu.hook_add(
+        this.uc.HOOK_INSN,
+        () => {
+          this.trapFault = { kind: "SYSCALL", pc: this.getRip() };
+          this.emu.emu_stop();
+        },
+        {},
+        1,
+        0,
+        this.uc.X86_INS_SYSCALL
+      );
+    } catch {
+      // Ignore if HOOK_INSN for SYSCALL is unavailable
+    }
   }
 
   getRip(): number {
@@ -98,6 +173,124 @@ export class CpuEmulator {
     return Number(view.getBigUint64(0, true));
   }
 
+  private readByte(addr: number): number | null {
+    try {
+      const bytes = this.emu.mem_read(addr, 1) as Uint8Array;
+      return bytes[0] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private safeReadU64(addr: number): number | null {
+    try {
+      return this.readU64(addr);
+    } catch {
+      return null;
+    }
+  }
+
+  private trapInstructionAddr(rip: number): number {
+    try {
+      const b = this.emu.mem_read(rip - 2, 2) as Uint8Array;
+      if (b[0] === 0xcd) return rip - 2;
+      if (b[1] === 0xcc) return rip - 1;
+      return rip;
+    } catch {
+      return rip;
+    }
+  }
+
+  private exec(
+    begin: number,
+    until: number,
+    count: number,
+    detectStall: boolean,
+    isPaused?: () => boolean
+  ): void {
+    this.memFault = null;
+    this.trapFault = null;
+    this.ioError = null;
+
+    try {
+      this.emu.emu_start(begin, until, 0, count);
+    } catch (raw) {
+      throw new CpuFault(this.buildEngineFault(raw));
+    }
+
+    const trapFault = this.trapFault as CpuFaultInfo | null;
+    if (trapFault) {
+      this.trapFault = null;
+      throw new CpuFault(trapFault);
+    }
+
+    const ioErr = this.ioError as Error | null;
+    if (ioErr) {
+      this.ioError = null;
+      throw new CpuFault({
+        kind: "IO_ERROR",
+        pc: this.trapInstructionAddr(this.getRip()),
+        detail: ioErr.message,
+      });
+    }
+
+    if (!detectStall) return;
+
+    const rip = this.getRip();
+    if (rip === until || rip >= this.codeEndAddr || isPaused?.()) return;
+
+    if (this.lastBlockEnd === rip && this.readByte(rip - 1) === 0xf4) {
+      throw new CpuFault({ kind: "HALT", pc: rip - 1 });
+    }
+
+    const rsp = this.getRsp();
+    throw new CpuFault({
+      kind: "INSTRUCTION_LIMIT",
+      pc: rip,
+      instructionLimit: count,
+      rsp,
+      stackGrowthBytes: Math.max(0, this.initialRsp - rsp),
+    });
+  }
+
+  private buildEngineFault(raw: unknown): CpuFaultInfo {
+    const parsed = parseUnicornError(raw);
+    const rip = this.getRip();
+    const rsp = this.getRsp();
+    const info: CpuFaultInfo = {
+      kind: parsed.kind,
+      pc: rip,
+      detail: parsed.detail,
+      rsp,
+    };
+
+    if (this.memFault) {
+      info.memAddr = this.memFault.addr;
+      info.memSize = this.memFault.size;
+    }
+
+    if (info.kind === "FETCH_UNMAPPED" || info.kind === "FETCH_PROT") {
+      info.memAddr = info.memAddr ?? rip;
+      info.blockStart = this.lastBlockStart;
+      info.blockEnd = this.lastBlockEnd;
+      info.pc =
+        this.lastBlockEnd > this.lastBlockStart ? this.lastBlockStart : rip;
+      const isRetOp =
+        this.readByte(this.lastBlockEnd - 1) === 0xc3 ||
+        this.readByte(this.lastBlockEnd - 3) === 0xc2;
+      info.isRet = isRetOp && this.safeReadU64(rsp - 8) === info.memAddr;
+    } else if (
+      (info.kind === "READ_UNMAPPED" || info.kind === "WRITE_UNMAPPED") &&
+      info.memAddr !== undefined &&
+      info.memAddr >= STACK_ADDR - STACK_GUARD_BYTES &&
+      info.memAddr < STACK_ADDR
+    ) {
+      info.kind = "STACK_OVERFLOW";
+    }
+
+    return info;
+  }
+
   isDone(): boolean {
     return this.getRip() >= this.codeEndAddr;
   }
@@ -106,12 +299,10 @@ export class CpuEmulator {
     if (!this.isReady()) return true;
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
-    this.ioError = null;
 
     if (rip < endAddr) {
-      this.emu.emu_start(rip, endAddr, 0, 1);
+      this.exec(rip, endAddr, 1, false);
     }
-    this.throwIfIoError();
     return this.getRip() >= endAddr;
   }
 
@@ -164,9 +355,7 @@ export class CpuEmulator {
           pushedAddr <= prevRip + 15 &&
           nextRip !== pushedAddr
         ) {
-          this.ioError = null;
-          this.emu.emu_start(nextRip, pushedAddr, 0, RUN_INSTRUCTION_LIMIT);
-          this.throwIfIoError();
+          this.exec(nextRip, pushedAddr, this.instructionLimit, true);
           if (this.isDone()) return true;
         }
       }
@@ -184,18 +373,16 @@ export class CpuEmulator {
     if (!this.isReady()) return true;
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
-    this.ioError = null;
 
     if (rip < endAddr) {
-      this.emu.emu_start(rip, endAddr, 0, RUN_INSTRUCTION_LIMIT);
+      this.exec(rip, endAddr, this.instructionLimit, true);
     }
-    this.throwIfIoError();
     return true;
   }
 
   /**
    * Continues execution until a breakpoint address is reached, `codeEndAddr`
-   * is reached, or `RUN_INSTRUCTION_LIMIT` instructions execute.
+   * is reached, or `instructionLimit` instructions execute.
    * If already paused on a breakpoint, executes that instruction first before
    * checking breakpoints again (so loops re-trigger on the next iteration).
    */
@@ -215,7 +402,6 @@ export class CpuEmulator {
 
     let hitBreakpoint = false;
     let skipInitial = breakpointAddrs.has(startRip);
-    this.ioError = null;
 
     const hookHandle = this.emu.hook_add(
       this.uc.HOOK_CODE,
@@ -233,21 +419,18 @@ export class CpuEmulator {
     );
 
     try {
-      this.emu.emu_start(startRip, endAddr, 0, RUN_INSTRUCTION_LIMIT);
+      this.exec(
+        startRip,
+        endAddr,
+        this.instructionLimit,
+        true,
+        () => hitBreakpoint
+      );
     } finally {
       this.emu.hook_del(hookHandle);
     }
 
-    this.throwIfIoError();
     return { done: !hitBreakpoint && this.isDone(), hitBreakpoint };
-  }
-
-  private throwIfIoError(): void {
-    if (this.ioError) {
-      const err = this.ioError;
-      this.ioError = null;
-      throw err;
-    }
   }
 
   getRegisters(): Record<string, string> {

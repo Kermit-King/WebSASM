@@ -1,5 +1,10 @@
 import { assembleSource } from "../engine/assembler";
 import { CODE_ADDR, type WorkerCommand, type WorkerResponse } from "../engine/constants";
+import {
+  CpuFault,
+  formatCpuFault,
+  resolveFaultLine,
+} from "../engine/diagnostics";
 import { CpuEmulator } from "../engine/emulator";
 import { buildLineToAddressMap, parseListing } from "../engine/listing";
 import { parseMapFile, resolveEntryAndBounds } from "../engine/mapParser";
@@ -148,6 +153,11 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
       broadcastState(done);
     }
   } catch (err: unknown) {
+    if (err instanceof CpuFault) {
+      const line = resolveFaultLine(err.info, addressToLine);
+      postResponse({ type: "ERROR", message: formatCpuFault(err.info, line) });
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     postResponse({ type: "ERROR", message });
   }

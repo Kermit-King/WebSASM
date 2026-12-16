@@ -16,6 +16,7 @@ A **100% client-side, zero-backend** browser-based x86-64 assembly IDE inspired 
   - **Registers Panel:** Live inspection of all 24 x86-64 registers (`RAX`–`R15`, `RIP`, `EFLAGS`, `CS`–`GS`) during debugging.
   - **Memory & Watch Panel:** Inspect variables, registers, expressions, and raw addresses in `Smart`, `Hex`, `Bin`, `Char`, `Int`, `UInt`, or `Float` formats across `d` / `w` / `b` / `q` widths, arrays, and pointer dereferencing (`Addr`).
 - **Multi-Tab Workspace:** Dockable panels (`dockview-react`), Monaco Editor with NASM x86-64 syntax highlighting, double-click tab renaming, `.asm` import/export, persistent timestamped Build Log, and automatic `localStorage` saving.
+- **Friendly Runtime Diagnostics:** Crashes (segfaults, divide-by-zero, stack overflow, bad `ret`, infinite loops, unsupported `syscall`/interrupts, missing input) are reported in the Build Log with the source line and a hint.
 - **Themes:** Light mode by default with a dark mode toggle *(and a hidden classic theme if you're persistent)*.
 
 ---

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CODE_ADDR } from "./constants.ts";
+import { CpuFault } from "./diagnostics.ts";
 import { CpuEmulator } from "./emulator.ts";
 import { buildLineToAddressMap } from "./listing.ts";
 
@@ -59,6 +60,213 @@ test("continueToBreakpoint stops at breakpoints and re-triggers inside loops", a
     const r4 = emu.continueToBreakpoint(bps);
     assert.deepEqual(r4, { done: true, hitBreakpoint: false });
     assert.equal(BigInt(emu.getRegisters().RAX!), 3n);
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports READ_UNMAPPED with faulting address and pc", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0x48, 0x8b, 0x04, 0x25, 0x10, 0, 0, 0]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "READ_UNMAPPED" &&
+        e.info.memAddr === 0x10 &&
+        e.info.pc === CODE_ADDR
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports DIVIDE_ERROR at the div instruction", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0x48, 0x31, 0xc9, 0x48, 0xf7, 0xf1, 0x90]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "DIVIDE_ERROR" &&
+        e.info.pc === CODE_ADDR + 3
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports FETCH_UNMAPPED for jmp to 0 with isRet false", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0x48, 0x31, 0xc0, 0xff, 0xe0, 0x90]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "FETCH_UNMAPPED" &&
+        e.info.memAddr === 0 &&
+        e.info.isRet === false
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports FETCH_UNMAPPED for bad ret with isRet true", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0x6a, 0x00, 0xc3, 0x90]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "FETCH_UNMAPPED" &&
+        e.info.isRet === true
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports INSTRUCTION_LIMIT for infinite loop", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0xeb, 0xfe]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "INSTRUCTION_LIMIT" &&
+        e.info.instructionLimit === 10_000
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports INSTRUCTION_LIMIT with stack growth for infinite recursion", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0xe8, 0xfb, 0xff, 0xff, 0xff]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "INSTRUCTION_LIMIT" &&
+        (e.info.stackGrowthBytes ?? 0) > 65536
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports HALT at the hlt instruction", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0xf4, 0x90, 0x90]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "HALT" &&
+        e.info.pc === CODE_ADDR
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports SYSCALL at the syscall instruction", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0x90, 0x0f, 0x05, 0x90]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "SYSCALL" &&
+        e.info.pc === CODE_ADDR + 1
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports INTERRUPT with vector number and pc", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(new Uint8Array([0xcd, 0x21, 0x90]), {
+      instructionLimit: 10_000,
+    });
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "INTERRUPT" &&
+        e.info.intno === 0x21 &&
+        e.info.pc === CODE_ADDR
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports STACK_OVERFLOW when writing below stack guard", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(
+      new Uint8Array([0x48, 0x81, 0xec, 0x00, 0x00, 0x20, 0x00, 0x50, 0x90]),
+      { instructionLimit: 10_000 }
+    );
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault && e.info.kind === "STACK_OVERFLOW"
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator reports IO_ERROR with pc and detail on missing stdin", async () => {
+  const emu = new CpuEmulator();
+  try {
+    await emu.load(
+      new Uint8Array([
+        0x48, 0xc7, 0xc0, 0x0a, 0, 0, 0,
+        0x48, 0xc7, 0xc6, 0x08, 0, 0, 0,
+        0xcd, 0x80,
+        0x90,
+      ]),
+      { stdin: "", instructionLimit: 10_000 }
+    );
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "IO_ERROR" &&
+        e.info.pc === CODE_ADDR + 14 &&
+        /end of input/i.test(e.info.detail ?? "")
+    );
   } finally {
     emu.dispose();
   }
