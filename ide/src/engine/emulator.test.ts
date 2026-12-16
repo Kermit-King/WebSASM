@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CODE_ADDR } from "./constants.ts";
-import { CpuFault } from "./diagnostics.ts";
+import { CpuFault, resolveFaultLine } from "./diagnostics.ts";
 import { CpuEmulator } from "./emulator.ts";
 import { buildLineToAddressMap } from "./listing.ts";
 
@@ -336,6 +336,96 @@ test("CpuEmulator still reports INTERRUPT for user int 0xff inside .text", async
         e.info.intno === 0xff &&
         e.info.pc === CODE_ADDR
     );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator distinguishes trailing hlt in multi-instruction block from immediate byte 0xf4", async () => {
+  const emu = new CpuEmulator();
+  try {
+    // mov rax, 42; hlt -> HALT (not MISSING_RET)
+    await emu.load(new Uint8Array([0x48, 0xc7, 0xc0, 0x2a, 0, 0, 0, 0xf4]));
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) =>
+        e instanceof CpuFault &&
+        e.info.kind === "HALT" &&
+        e.info.pc === CODE_ADDR + 7
+    );
+
+    // mov eax, 0xf4000000 (last byte is 0xf4, missing ret) -> MISSING_RET (not HALT)
+    await emu.load(new Uint8Array([0xb8, 0x00, 0x00, 0x00, 0xf4]));
+    assert.throws(
+      () => emu.run(),
+      (e: unknown) => e instanceof CpuFault && e.info.kind === "MISSING_RET"
+    );
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator stepOverLine catches MISSING_RET when callee forgets ret and returns cleanly when callee returns", async () => {
+  const emu = new CpuEmulator();
+  try {
+    // 0x00: call +1 (to 0x06)  (e8 01 00 00 00) -> line 5
+    // 0x05: ret                (c3)             -> line 6
+    // 0x06: mov rax, 55        (48 c7 c0 37 00 00 00) -> line 8 (no ret!)
+    const badCallee = new Uint8Array([
+      0xe8, 0x01, 0x00, 0x00, 0x00,
+      0xc3,
+      0x48, 0xc7, 0xc0, 0x37, 0x00, 0x00, 0x00,
+    ]);
+    const addrToLine = {
+      [CODE_ADDR + 0x0]: 5,
+      [CODE_ADDR + 0x5]: 6,
+      [CODE_ADDR + 0x6]: 8,
+    };
+    await emu.load(badCallee);
+    assert.throws(
+      () => emu.stepOverLine(addrToLine),
+      (e: unknown) => e instanceof CpuFault && e.info.kind === "MISSING_RET"
+    );
+
+    // Same program with `ret` at end of callee -> stepOverLine pauses on line 6 (`ret`)
+    const goodCallee = new Uint8Array([...badCallee, 0xc3]);
+    await emu.load(goodCallee);
+    const done1 = emu.stepOverLine(addrToLine);
+    assert.equal(done1, false);
+    assert.equal(emu.getRip(), CODE_ADDR + 0x5);
+    assert.equal(BigInt(emu.getRegisters().RAX!), 55n);
+    const done2 = emu.stepOverLine(addrToLine);
+    assert.equal(done2, true);
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("CpuEmulator resolves MISSING_RET after trailing call helper to the call line in CMAIN", async () => {
+  const emu = new CpuEmulator();
+  try {
+    // helper at 0x00: mov rax, 77; ret (8 bytes) -> lines 4, 5
+    // CMAIN  at 0x08: call -13 (to 0x00) (5 bytes, no ret after!) -> line 7
+    const code = new Uint8Array([
+      0x48, 0xc7, 0xc0, 0x4d, 0x00, 0x00, 0x00,
+      0xc3,
+      0xe8, 0xf3, 0xff, 0xff, 0xff,
+    ]);
+    const addrToLine = {
+      [CODE_ADDR + 0x0]: 4,
+      [CODE_ADDR + 0x7]: 5,
+      [CODE_ADDR + 0x8]: 7,
+    };
+    await emu.load(code, { entryAddr: CODE_ADDR + 0x8 });
+    let caught: CpuFault | null = null;
+    try {
+      emu.run();
+    } catch (e) {
+      if (e instanceof CpuFault) caught = e;
+    }
+    assert.ok(caught !== null);
+    assert.equal(caught.info.kind, "MISSING_RET");
+    assert.equal(resolveFaultLine(caught.info, addrToLine), 7);
   } finally {
     emu.dispose();
   }

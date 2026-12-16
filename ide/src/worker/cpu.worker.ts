@@ -162,6 +162,11 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
   } catch (err: unknown) {
     if (err instanceof CpuFault) {
       const line = resolveFaultLine(err.info, addressToLine);
+      try {
+        emulator.dispose();
+      } catch {
+        // Ignore cleanup failure after a fatal emulator fault
+      }
       postResponse({ type: "ERROR", message: formatCpuFault(err.info, line) });
       return;
     }

@@ -118,7 +118,29 @@ export function validateEntryPoint(
   const mainAddr = mapInfo.symbols["main"];
 
   if (hasGlobalMain && mainAddr !== undefined) {
+    const mainSection = mapInfo.symbolSections["main"];
+    if (mainSection && mainSection.toLowerCase() !== ".text") {
+      throw new Error(
+        `Linker error: 'main' entry point must be defined in \`section .text\` (found in \`section ${mainSection}\`).\n` +
+          "  Hint: Move `CMAIN:` / `main:` into `section .text`."
+      );
+    }
     return mainAddr;
+  }
+
+  if (exportedGlobals.has("CMAIN")) {
+    if (mainAddr !== undefined) {
+      throw new Error(
+        "Linker error: undefined reference to 'main'\n" +
+          '  `global CMAIN` appeared before `%include "io64.inc"` (which defines `CMAIN` as `main`).\n' +
+          '  Hint: Move `%include "io64.inc"` to the top of your file, before `global CMAIN`.'
+      );
+    }
+    throw new Error(
+      "Linker error: undefined reference to 'main'\n" +
+        '  `global CMAIN` was used without `%include "io64.inc"` (which defines `CMAIN` as `main`).\n' +
+        '  Hint: Add `%include "io64.inc"` at the top of your file, or use `global main` with `main:`.'
+    );
   }
 
   if (!hasGlobalMain && mainAddr !== undefined) {
@@ -134,14 +156,6 @@ export function validateEntryPoint(
       "Linker error: undefined reference to 'main'\n" +
         "  `global CMAIN` (or `global main`) was declared, but no `CMAIN:` / `main:` label was defined.\n" +
         "  Hint: Add a `CMAIN:` label in `section .text` where execution should start."
-    );
-  }
-
-  if (exportedGlobals.has("CMAIN")) {
-    throw new Error(
-      "Linker error: undefined reference to 'main'\n" +
-        '  `global CMAIN` was used without `%include "io64.inc"` (which defines `CMAIN` as `main`).\n' +
-        '  Hint: Add `%include "io64.inc"` at the top of your file, or use `global main` with `main:`.'
     );
   }
 
@@ -172,7 +186,13 @@ export function resolveEntryAndBounds(
     sectionStarts[name.toLowerCase()] = sec.vstart;
   }
 
-  const textSection = mapInfo.sections[".text"];
+  const mainSectionName = mapInfo.symbolSections["main"];
+  const textSection =
+    (mainSectionName &&
+    mainSectionName.toLowerCase() === ".text" &&
+    mapInfo.sections[mainSectionName]) ||
+    mapInfo.sections[".text"];
+
   const entryAddr =
     exportedGlobals !== undefined
       ? validateEntryPoint(mapInfo, exportedGlobals)
@@ -182,10 +202,7 @@ export function resolveEntryAndBounds(
         textSection?.vstart ??
         baseAddr);
 
-  const codeEndAddr =
-    textSection && textSection.length > 0
-      ? textSection.stop
-      : baseAddr + bytesLength;
+  const codeEndAddr = textSection ? textSection.stop : baseAddr + bytesLength;
 
   return { entryAddr, codeEndAddr, sectionStarts };
 }

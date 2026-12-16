@@ -39,6 +39,7 @@ export class CpuEmulator {
   private instructionLimit = RUN_INSTRUCTION_LIMIT;
   private requireRet = true;
   private exitedCleanly = false;
+  private executedTrailingHlt = false;
   private lastBlockStart = -1;
   private lastBlockEnd = -1;
   private memFault: { type: number; addr: number; size: number } | null = null;
@@ -67,11 +68,13 @@ export class CpuEmulator {
     this.instructionLimit = options.instructionLimit ?? RUN_INSTRUCTION_LIMIT;
     this.requireRet = options.requireRet ?? true;
     this.exitedCleanly = false;
+    this.executedTrailingHlt = false;
     this.lastBlockStart = -1;
     this.lastBlockEnd = -1;
     this.memFault = null;
     this.trapFault = null;
     this.ioError = null;
+    this.executedTrailingHlt = false;
     this.stdin.reset(options.stdin ?? "");
 
     this.emu = new this.uc.Unicorn(this.uc.ARCH_X86, this.uc.MODE_64);
@@ -164,6 +167,23 @@ export class CpuEmulator {
       this.emu.emu_stop();
     });
 
+    if (
+      this.requireRet &&
+      this.codeEndAddr > CODE_ADDR &&
+      this.readByte(this.codeEndAddr - 1) === 0xf4
+    ) {
+      const hltAddr = this.codeEndAddr - 1;
+      this.emu.hook_add(
+        this.uc.HOOK_CODE,
+        () => {
+          this.executedTrailingHlt = true;
+        },
+        {},
+        hltAddr,
+        hltAddr
+      );
+    }
+
     try {
       this.emu.hook_add(
         this.uc.HOOK_INSN,
@@ -235,6 +255,7 @@ export class CpuEmulator {
     this.memFault = null;
     this.trapFault = null;
     this.ioError = null;
+    this.executedTrailingHlt = false;
 
     try {
       this.emu.emu_start(begin, until, 0, count);
@@ -263,23 +284,27 @@ export class CpuEmulator {
     const rip = this.getRip();
 
     if (this.requireRet && rip === this.codeEndAddr) {
-      if (
-        this.lastBlockEnd === rip &&
-        this.lastBlockEnd - this.lastBlockStart === 1 &&
-        this.readByte(rip - 1) === 0xf4
-      ) {
+      if (this.executedTrailingHlt) {
         throw new CpuFault({ kind: "HALT", pc: rip - 1 });
+      }
+      if (
+        this.lastBlockEnd === this.codeEndAddr &&
+        this.lastBlockStart >= CODE_ADDR &&
+        this.lastBlockStart < this.codeEndAddr
+      ) {
+        throw new CpuFault({
+          kind: "MISSING_RET",
+          pc: this.lastBlockStart,
+          blockStart: this.lastBlockStart,
+          blockEnd: this.lastBlockEnd,
+        });
       }
       throw new CpuFault({
         kind: "MISSING_RET",
         pc:
-          this.lastBlockEnd > this.lastBlockStart &&
-          this.lastBlockStart >= CODE_ADDR &&
-          this.lastBlockStart < this.codeEndAddr
-            ? this.lastBlockStart
-            : begin,
-        blockStart: this.lastBlockStart,
-        blockEnd: this.lastBlockEnd,
+          this.codeEndAddr > CODE_ADDR
+            ? this.codeEndAddr - 1
+            : this.codeEndAddr,
       });
     }
 
@@ -357,7 +382,7 @@ export class CpuEmulator {
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
 
-    if (this.requireRet && rip === endAddr) {
+    if (this.requireRet && rip >= endAddr) {
       throw new CpuFault({ kind: "MISSING_RET", pc: rip });
     }
     if (rip < endAddr) {
@@ -415,7 +440,32 @@ export class CpuEmulator {
           pushedAddr <= prevRip + 15 &&
           nextRip !== pushedAddr
         ) {
-          this.exec(nextRip, pushedAddr, this.instructionLimit, true);
+          if (pushedAddr === this.codeEndAddr) {
+            this.exec(nextRip, this.codeEndAddr, this.instructionLimit, true);
+          } else {
+            let returned = false;
+            const hookHandle = this.emu.hook_add(
+              this.uc.HOOK_CODE,
+              () => {
+                returned = true;
+                this.emu.emu_stop();
+              },
+              {},
+              pushedAddr,
+              pushedAddr
+            );
+            try {
+              this.exec(
+                nextRip,
+                this.codeEndAddr,
+                this.instructionLimit,
+                true,
+                () => returned
+              );
+            } finally {
+              this.emu.hook_del(hookHandle);
+            }
+          }
           if (this.isDone()) return true;
         }
       }
@@ -434,7 +484,7 @@ export class CpuEmulator {
     const rip = this.getRip();
     const endAddr = this.codeEndAddr;
 
-    if (this.requireRet && rip === endAddr) {
+    if (this.requireRet && rip >= endAddr) {
       throw new CpuFault({ kind: "MISSING_RET", pc: rip });
     }
     if (rip < endAddr) {
@@ -459,7 +509,7 @@ export class CpuEmulator {
     }
     const startRip = this.getRip();
     const endAddr = this.codeEndAddr;
-    if (this.requireRet && startRip === endAddr) {
+    if (this.requireRet && startRip >= endAddr) {
       throw new CpuFault({ kind: "MISSING_RET", pc: startRip });
     }
     if (startRip >= endAddr) return { done: true, hitBreakpoint: false };

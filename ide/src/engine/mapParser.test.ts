@@ -134,6 +134,65 @@ test("validateEntryPoint strictly requires both global main/CMAIN and label defi
     /undefined reference to 'main'[\s\S]*io64\.inc/i
   );
 
+  // Used global CMAIN BEFORE %include "io64.inc" (main label exists, CMAIN unexpanded)
+  assert.throws(
+    () => validateEntryPoint(withMain, new Set(["CMAIN"])),
+    /appeared before `%include "io64\.inc"`/i
+  );
+
+  // Defined CMAIN/main inside section .data instead of .text
+  const mainInData = {
+    sections: {
+      ".text": withMain.sections[".text"],
+      ".data": {
+        name: ".data",
+        vstart: CODE_ADDR + 0x10,
+        start: CODE_ADDR + 0x10,
+        stop: CODE_ADDR + 0x20,
+        length: 0x10,
+        className: "progbits",
+      },
+    },
+    symbols: { main: CODE_ADDR + 0x10 },
+    symbolSections: { main: ".data" },
+  };
+  assert.throws(
+    () => validateEntryPoint(mainInData, new Set(["main"])),
+    /must be defined in `section \.text` \(found in `section \.data`\)/i
+  );
+
+  // Empty .text (length 0) with non-empty .data must keep codeEndAddr at .text.stop
+  const emptyTextWithData = {
+    sections: {
+      ".text": {
+        name: ".text",
+        vstart: CODE_ADDR,
+        start: CODE_ADDR,
+        stop: CODE_ADDR,
+        length: 0,
+        className: "progbits",
+      },
+      ".data": {
+        name: ".data",
+        vstart: CODE_ADDR,
+        start: CODE_ADDR,
+        stop: CODE_ADDR + 6,
+        length: 6,
+        className: "progbits",
+      },
+    },
+    symbols: { main: CODE_ADDR, msg: CODE_ADDR },
+    symbolSections: { main: ".text", msg: ".data" },
+  };
+  const emptyBounds = resolveEntryAndBounds(
+    emptyTextWithData,
+    6,
+    CODE_ADDR,
+    new Set(["main"])
+  );
+  assert.equal(emptyBounds.entryAddr, CODE_ADDR);
+  assert.equal(emptyBounds.codeEndAddr, CODE_ADDR);
+
   // Neither global nor label
   assert.throws(
     () => validateEntryPoint(withoutMain, new Set()),
