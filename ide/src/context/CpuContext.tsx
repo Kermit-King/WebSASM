@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { AppTheme } from "../editor/nasmLanguage";
-import type { FpuState, XmmRegisterEntry } from "../engine/constants";
+import type { ArchMode, FpuState, XmmRegisterEntry } from "../engine/constants";
 import type {
   WatchFormat,
   WatchRequest,
@@ -17,6 +17,20 @@ CMAIN:
     xor rax, rax
     ret
 `;
+
+export const NEW_FILE_TEMPLATE_X86 = `%include "io.inc"
+
+section .text
+global CMAIN
+CMAIN:
+    ; start coding here
+    xor eax, eax
+    ret
+`;
+
+export function getNewFileTemplate(arch: ArchMode): string {
+  return arch === "x86" ? NEW_FILE_TEMPLATE_X86 : NEW_FILE_TEMPLATE;
+}
 
 export interface EditorTab {
   id: string;
@@ -39,7 +53,13 @@ export const STORAGE_KEYS = {
   code: "websasm.code",
   stdin: "websasm.stdin",
   theme: "websasm.theme",
+  arch: "websasm.arch",
 } as const;
+
+export function loadInitialArch(): ArchMode {
+  const saved = readStorage(STORAGE_KEYS.arch, "x64");
+  return saved === "x86" ? "x86" : "x64";
+}
 
 export function loadInitialTheme(): AppTheme {
   const saved = readStorage(STORAGE_KEYS.theme, "light");
@@ -112,7 +132,8 @@ export function formatTimestamp(): string {
 
 export function ensureDebugPrologue(
   source: string,
-  breakpoints: number[]
+  breakpoints: number[],
+  arch: ArchMode = "x64"
 ): { source: string; breakpoints: number[]; inserted: boolean } {
   const lines = source.split("\n");
   const cmainIdx = lines.findIndex((line) =>
@@ -122,17 +143,26 @@ export function ensureDebugPrologue(
     return { source, breakpoints, inserted: false };
   }
 
+  const prologueRe =
+    arch === "x86"
+      ? /^mov\s+ebp\s*,\s*esp\b/i
+      : /^mov\s+rbp\s*,\s*rsp\b/i;
+  const prologueLine =
+    arch === "x86"
+      ? "    mov ebp, esp ; for correct debugging"
+      : "    mov rbp, rsp ; for correct debugging";
+
   for (let i = cmainIdx + 1; i < lines.length; i++) {
     const trimmed = lines[i]!.trim();
     if (!trimmed || trimmed.startsWith(";")) continue;
-    if (/^mov\s+rbp\s*,\s*rsp\b/i.test(trimmed)) {
+    if (prologueRe.test(trimmed)) {
       return { source, breakpoints, inserted: false };
     }
     break;
   }
 
   const insertLineNum = cmainIdx + 2;
-  lines.splice(cmainIdx + 1, 0, "    mov rbp, rsp ; for correct debugging");
+  lines.splice(cmainIdx + 1, 0, prologueLine);
   const shiftedBreakpoints = breakpoints.map((line) =>
     line >= insertLineNum ? line + 1 : line
   );

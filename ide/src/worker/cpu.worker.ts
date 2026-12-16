@@ -1,6 +1,7 @@
 import { assembleSource } from "../engine/assembler";
 import {
   CODE_ADDR,
+  type ArchMode,
   type WorkerCommand,
   type WorkerResponse,
   type XmmRegisterEntry,
@@ -55,6 +56,7 @@ function broadcastState(done: boolean, hitBreakpoint = false): void {
   const fpuState = emulator.getFpuState();
   postResponse({
     type: "STATE",
+    arch: emulator.getArch(),
     registers,
     xmmRegisters,
     fpuState,
@@ -78,8 +80,12 @@ function resolveBreakpointAddresses(): Set<number> {
   return addrs;
 }
 
-async function assembleAndLoad(source: string, stdin?: string): Promise<void> {
-  const { bytes, listing, map, globals } = await assembleSource(source);
+async function assembleAndLoad(
+  source: string,
+  stdin?: string,
+  arch: ArchMode = "x64"
+): Promise<void> {
+  const { bytes, listing, map, globals } = await assembleSource(source, arch);
   const mapInfo = parseMapFile(map);
   const { entryAddr, codeEndAddr, sectionStarts } = resolveEntryAndBounds(
     mapInfo,
@@ -104,6 +110,7 @@ async function assembleAndLoad(source: string, stdin?: string): Promise<void> {
   lineToAddr = buildLineToAddressMap(addressToLine);
   await emulator.load(bytes, {
     stdin: stdin ?? "",
+    arch,
     entryAddr,
     codeEndAddr,
     onStdout: (text) => postResponse({ type: "OUTPUT", text }),
@@ -128,7 +135,10 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
     }
 
     if (cmd.type === "BUILD") {
-      const { bytes, map, globals } = await assembleSource(cmd.source);
+      const { bytes, map, globals } = await assembleSource(
+        cmd.source,
+        cmd.arch ?? "x64"
+      );
       const mapInfo = parseMapFile(map);
       validateEntryPoint(mapInfo, globals);
       postResponse({ type: "BUILT", byteCount: bytes.length });
@@ -136,7 +146,7 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
     }
 
     if (cmd.type === "BUILD_AND_RUN") {
-      await assembleAndLoad(cmd.source, cmd.stdin);
+      await assembleAndLoad(cmd.source, cmd.stdin, cmd.arch ?? "x64");
       const done = emulator.run();
       broadcastState(done);
       return;
@@ -149,7 +159,7 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
       if (cmd.watches) {
         watchRequests = cmd.watches;
       }
-      await assembleAndLoad(cmd.source, cmd.stdin);
+      await assembleAndLoad(cmd.source, cmd.stdin, cmd.arch ?? "x64");
       broadcastState(emulator.isDone());
       return;
     }

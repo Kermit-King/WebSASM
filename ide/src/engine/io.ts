@@ -1,6 +1,8 @@
+import type { ArchMode } from "./constants";
+
 /**
  * WebSASM Virtual I/O Trap ABI (host-side implementation).
- * Keep these opcodes strictly in sync with `ide/src/engine/macros/io64.inc`.
+ * Keep these opcodes strictly in sync with `ide/src/engine/macros/io64.inc` and `io.inc`.
  */
 export const WEBSASM_INT_IO = 0x80;
 export const MAX_STRING_LENGTH = 65_536;
@@ -187,6 +189,7 @@ export function readNullTerminatedString(
 export interface IoCallbacks {
   onStdout: (text: string) => void;
   stdin?: StdinBuffer;
+  arch?: ArchMode;
   onError?: (err: Error) => void;
 }
 
@@ -199,14 +202,28 @@ export function attachIoHook(
   callbacks: IoCallbacks
 ): void {
   const stdin = callbacks.stdin ?? new StdinBuffer();
+  const is32 = callbacks.arch === "x86";
+
+  const readArg = (reg64: number, reg32: number): bigint =>
+    is32
+      ? BigInt(emu.reg_read_i32(reg32) >>> 0)
+      : BigInt(emu.reg_read_i64(reg64));
+
+  const writeReturn = (val: bigint): void => {
+    if (is32) {
+      emu.reg_write_i32(uc.X86_REG_EAX, Number(BigInt.asIntN(32, val)));
+    } else {
+      emu.reg_write_i64(uc.X86_REG_RAX, val);
+    }
+  };
 
   emu.hook_add(uc.HOOK_INTR, (_handle: unknown, intno: number) => {
     if (intno !== WEBSASM_INT_IO) return;
 
     try {
-      const opcode = Number(emu.reg_read_i64(uc.X86_REG_RAX));
-      const arg1 = BigInt(emu.reg_read_i64(uc.X86_REG_RDI));
-      const arg2 = Number(emu.reg_read_i64(uc.X86_REG_RSI));
+      const opcode = Number(readArg(uc.X86_REG_RAX, uc.X86_REG_EAX));
+      const arg1 = readArg(uc.X86_REG_RDI, uc.X86_REG_EDI);
+      const arg2 = Number(readArg(uc.X86_REG_RSI, uc.X86_REG_ESI));
 
       switch (opcode) {
         case IO_SYSCALL.PRINT_DEC:
@@ -235,25 +252,25 @@ export function attachIoHook(
 
         case IO_SYSCALL.GET_DEC: {
           const val = parseSignedDec(stdin.readToken("GET_DEC"), arg2);
-          emu.reg_write_i64(uc.X86_REG_RAX, val);
+          writeReturn(val);
           break;
         }
 
         case IO_SYSCALL.GET_UDEC: {
           const val = parseUnsignedDec(stdin.readToken("GET_UDEC"), arg2);
-          emu.reg_write_i64(uc.X86_REG_RAX, val);
+          writeReturn(val);
           break;
         }
 
         case IO_SYSCALL.GET_HEX: {
           const val = parseHex(stdin.readToken("GET_HEX"), arg2);
-          emu.reg_write_i64(uc.X86_REG_RAX, val);
+          writeReturn(val);
           break;
         }
 
         case IO_SYSCALL.GET_CHAR: {
           const ch = BigInt(stdin.readChar());
-          emu.reg_write_i64(uc.X86_REG_RAX, ch);
+          writeReturn(ch);
           break;
         }
 

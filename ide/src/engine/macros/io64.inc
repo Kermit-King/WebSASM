@@ -14,6 +14,10 @@
 ; ============================================================================
 
 ; --- WebSASM Virtual I/O Opcodes (must match IO_SYSCALL in io.ts) -----------
+%if __BITS__ != 64
+    %error "io64.inc requires 64-bit mode (switch toolbar mode to x64, or include io.inc for x86)"
+%endif
+
 %define WEBSASM_INT_IO        0x80
 
 %define SYS_PRINT_DEC         1

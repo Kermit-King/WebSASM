@@ -15,13 +15,16 @@ import stepOverIcon from "../assets/icons/step_on.png";
 import stopIcon from "../assets/icons/stop.png";
 import undoIcon from "../assets/icons/undo.png";
 import type { AppTheme } from "../editor/nasmLanguage";
+import type { ArchMode } from "../engine/constants";
 
 export interface ToolbarProps {
   fileInputRef: RefObject<HTMLInputElement | null>;
   theme: AppTheme;
+  arch: ArchMode;
   isDone: boolean;
   isRunning: boolean;
   onToggleTheme: () => void;
+  onChangeArch: (arch: ArchMode) => void;
   onNewFile: () => void;
   onOpenFileClick: () => void;
   onFileSelected: (e: ChangeEvent<HTMLInputElement>) => void;
@@ -49,9 +52,11 @@ const dividerStyle = {
 export function Toolbar({
   fileInputRef,
   theme,
+  arch,
   isDone,
   isRunning,
   onToggleTheme,
+  onChangeArch,
   onNewFile,
   onOpenFileClick,
   onFileSelected,
@@ -156,15 +161,42 @@ export function Toolbar({
         <img src={stopIcon} alt="Stop" />
       </button>
 
-      <button
-        className="toolbar-btn"
-        onClick={onToggleTheme}
-        style={{ marginLeft: "auto", padding: "4px 10px", fontWeight: 500 }}
-        title="Toggle Light / Dark mode"
-        aria-label="Toggle theme"
+      <div
+        style={{
+          marginLeft: "auto",
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+        }}
       >
-        {themeLabel}
-      </button>
+        <select
+          className="ui-select"
+          value={arch}
+          disabled={!isDone || isRunning}
+          onChange={(e) => onChangeArch(e.target.value as ArchMode)}
+          title="Target architecture: x64 (64-bit, io64.inc) or x86 (32-bit, io.inc)"
+          aria-label="Target architecture"
+          style={{
+            padding: "4px 8px",
+            fontSize: "12px",
+            fontFamily: "monospace",
+            fontWeight: 600,
+          }}
+        >
+          <option value="x64">x64 (64-bit)</option>
+          <option value="x86">x86 (32-bit)</option>
+        </select>
+
+        <button
+          className="toolbar-btn"
+          onClick={onToggleTheme}
+          style={{ padding: "4px 10px", fontWeight: 500 }}
+          title="Toggle Light / Dark mode"
+          aria-label="Toggle theme"
+        >
+          {themeLabel}
+        </button>
+      </div>
     </div>
   );
 }

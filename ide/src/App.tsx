@@ -12,9 +12,10 @@ import {
   CpuContext,
   ensureDebugPrologue,
   formatTimestamp,
+  getNewFileTemplate,
+  loadInitialArch,
   loadInitialTabs,
   loadInitialTheme,
-  NEW_FILE_TEMPLATE,
   readStorage,
   STORAGE_KEYS,
   writeStorage,
@@ -23,6 +24,7 @@ import {
 } from "./context/CpuContext";
 import type { AppTheme } from "./editor/nasmLanguage";
 import type {
+  ArchMode,
   FpuState,
   WorkerCommand,
   WorkerResponse,
@@ -72,6 +74,7 @@ export default function App() {
   );
 
   const [theme, setTheme] = useState<AppTheme>(loadInitialTheme);
+  const [arch, setArch] = useState<ArchMode>(loadInitialArch);
   const [tabs, setTabs] = useState<EditorTab[]>(initialTabs);
   const [activeTabId, setActiveTabId] = useState<string>(() => {
     const savedActive = readStorage(STORAGE_KEYS.activeTabId, "");
@@ -304,11 +307,22 @@ export default function App() {
     } satisfies WorkerCommand);
   }, [watches]);
 
-  // Sync document root theme attribute and persist theme in localStorage
+  // Sync document root theme attribute and persist theme & arch in localStorage
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     writeStorage(STORAGE_KEYS.theme, theme);
   }, [theme]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_KEYS.arch, arch);
+  }, [arch]);
+
+  const handleChangeArch = (nextArch: ArchMode) => {
+    setArch(nextArch);
+    appendLog(
+      `Switched target architecture to ${nextArch === "x86" ? "x86 (32-bit, io.inc)" : "x64 (64-bit, io64.inc)"}.`
+    );
+  };
 
   const handleToggleTheme = () => {
     if (theme === "hotdog") {
@@ -391,10 +405,11 @@ export default function App() {
   ) => {
     if (type === "BUILD") {
       if (!activeTab) return;
-      appendLog(`Building ${activeTab.fileName}...`);
+      appendLog(`Building ${activeTab.fileName} (${arch})...`);
       workerRef.current?.postMessage({
         type: "BUILD",
         source: activeTab.code,
+        arch,
       } satisfies WorkerCommand);
       return;
     }
@@ -405,17 +420,22 @@ export default function App() {
       setCurrentLine(null);
       setDebugTabId(null);
       setIsRunning(true);
-      appendLog(`Building & running ${activeTab.fileName}...`);
+      appendLog(`Building & running ${activeTab.fileName} (${arch})...`);
       workerRef.current?.postMessage({
         type: "BUILD_AND_RUN",
         source: activeTab.code,
         stdin,
+        arch,
       } satisfies WorkerCommand);
       return;
     }
     if (type === "LOAD") {
       if (!activeTab) return;
-      const prepared = ensureDebugPrologue(activeTab.code, activeTab.breakpoints);
+      const prepared = ensureDebugPrologue(
+        activeTab.code,
+        activeTab.breakpoints,
+        arch
+      );
       if (prepared.inserted) {
         setTabs((prev) =>
           prev.map((t) =>
@@ -428,11 +448,12 @@ export default function App() {
       setDebugTabId(activeTab.id);
       showDebugPanels();
       setStdout("");
-      appendLog(`Starting debug session (${activeTab.fileName})...`);
+      appendLog(`Starting debug session (${activeTab.fileName}, ${arch})...`);
       workerRef.current?.postMessage({
         type: "LOAD",
         source: prepared.source,
         stdin,
+        arch,
         breakpoints: prepared.breakpoints,
         watches,
       } satisfies WorkerCommand);
@@ -504,7 +525,7 @@ export default function App() {
     const newTab: EditorTab = {
       id: `editor-${num}`,
       fileName: newName,
-      code: NEW_FILE_TEMPLATE,
+      code: getNewFileTemplate(arch),
       breakpoints: [],
     };
     setTabs((prev) => [...prev, newTab]);
@@ -778,9 +799,11 @@ export default function App() {
       <Toolbar
         fileInputRef={fileInputRef}
         theme={theme}
+        arch={arch}
         isDone={isDone}
         isRunning={isRunning}
         onToggleTheme={handleToggleTheme}
+        onChangeArch={handleChangeArch}
         onNewFile={handleNewFile}
         onOpenFileClick={handleOpenFileClick}
         onFileSelected={handleFileSelected}

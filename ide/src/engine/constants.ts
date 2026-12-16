@@ -21,6 +21,8 @@ export function wasmAssetUrl(file: string): string {
   return `${normalized}wasm/${file}`;
 }
 
+export type ArchMode = "x64" | "x86";
+
 export interface XmmRegisterEntry {
   name: string;
   hex: string;
@@ -44,12 +46,13 @@ export interface FpuState {
 }
 
 export type WorkerCommand =
-  | { type: "BUILD"; source: string }
-  | { type: "BUILD_AND_RUN"; source: string; stdin?: string }
+  | { type: "BUILD"; source: string; arch?: ArchMode }
+  | { type: "BUILD_AND_RUN"; source: string; stdin?: string; arch?: ArchMode }
   | {
       type: "LOAD";
       source: string;
       stdin?: string;
+      arch?: ArchMode;
       breakpoints?: number[];
       watches?: WatchRequest[];
     }
@@ -67,6 +70,7 @@ export type WorkerResponse =
     }
   | {
       type: "STATE";
+      arch: ArchMode;
       registers: Record<string, string>;
       xmmRegisters: XmmRegisterEntry[];
       fpuState: FpuState;

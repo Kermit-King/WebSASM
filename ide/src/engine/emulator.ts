@@ -9,6 +9,7 @@ import {
   STEP_LINE_INSTRUCTION_LIMIT,
   wasmAssetUrl,
   WEBSASM_INT_EXIT,
+  type ArchMode,
   type FpuRegisterEntry,
   type FpuState,
   type XmmRegisterEntry,
@@ -152,14 +153,16 @@ export interface EmulatorLoadOptions {
   codeEndAddr?: number;
   instructionLimit?: number;
   requireRet?: boolean;
+  arch?: ArchMode;
 }
 
 /**
- * Manages the Unicorn x86-64 emulator instance, virtual memory, and register reads.
+ * Manages the Unicorn x86 / x86-64 emulator instance, virtual memory, and register reads.
  */
 export class CpuEmulator {
   private uc: any = null;
   private emu: any = null;
+  private arch: ArchMode = "x64";
   private entryAddr = CODE_ADDR;
   private codeEndAddr = CODE_ADDR;
   private initialRsp = 0;
@@ -178,6 +181,14 @@ export class CpuEmulator {
     return this.emu !== null && this.uc !== null;
   }
 
+  getArch(): ArchMode {
+    return this.arch;
+  }
+
+  private wordSize(): number {
+    return this.arch === "x86" ? 4 : 8;
+  }
+
   async load(
     bytes: Uint8Array,
     options: EmulatorLoadOptions = {}
@@ -190,6 +201,7 @@ export class CpuEmulator {
 
     this.dispose();
 
+    this.arch = options.arch ?? "x64";
     this.entryAddr = options.entryAddr ?? CODE_ADDR;
     this.codeEndAddr = options.codeEndAddr ?? CODE_ADDR + bytes.length;
     this.instructionLimit = options.instructionLimit ?? RUN_INSTRUCTION_LIMIT;
@@ -201,10 +213,10 @@ export class CpuEmulator {
     this.memFault = null;
     this.trapFault = null;
     this.ioError = null;
-    this.executedTrailingHlt = false;
     this.stdin.reset(options.stdin ?? "");
 
-    this.emu = new this.uc.Unicorn(this.uc.ARCH_X86, this.uc.MODE_64);
+    const ucMode = this.arch === "x86" ? this.uc.MODE_32 : this.uc.MODE_64;
+    this.emu = new this.uc.Unicorn(this.uc.ARCH_X86, ucMode);
     this.emu.mem_map(CODE_ADDR, MEM_SIZE, this.uc.PROT_ALL);
     this.emu.mem_map(
       STACK_ADDR,
@@ -220,26 +232,34 @@ export class CpuEmulator {
     // Push `EXIT_SENTINEL_ADDR` (when requireRet) so `ret` in `CMAIN` cleanly
     // terminates execution, while falling off `codeEndAddr` is caught as a
     // missing `ret` diagnostic.
+    const wordSize = this.wordSize();
     const stackTop = STACK_ADDR + MEM_SIZE - 0x1000;
-    const initialRsp = stackTop - 8;
+    const initialRsp = stackTop - wordSize;
     this.initialRsp = initialRsp;
     const returnTarget = this.requireRet
       ? EXIT_SENTINEL_ADDR
       : this.codeEndAddr;
-    const retAddrBuf = new Uint8Array(8);
-    new DataView(retAddrBuf.buffer).setBigUint64(
-      0,
-      BigInt(returnTarget),
-      true
-    );
+    const retAddrBuf = new Uint8Array(wordSize);
+    const retView = new DataView(retAddrBuf.buffer);
+    if (wordSize === 4) {
+      retView.setUint32(0, returnTarget >>> 0, true);
+    } else {
+      retView.setBigUint64(0, BigInt(returnTarget), true);
+    }
     this.emu.mem_write(initialRsp, retAddrBuf);
 
-    this.emu.reg_write_i64(this.uc.X86_REG_RSP, initialRsp);
-    this.emu.reg_write_i64(this.uc.X86_REG_RIP, this.entryAddr);
+    if (this.arch === "x86") {
+      this.emu.reg_write_i32(this.uc.X86_REG_ESP, initialRsp);
+      this.emu.reg_write_i32(this.uc.X86_REG_EIP, this.entryAddr);
+    } else {
+      this.emu.reg_write_i64(this.uc.X86_REG_RSP, initialRsp);
+      this.emu.reg_write_i64(this.uc.X86_REG_RIP, this.entryAddr);
+    }
 
     attachIoHook(this.uc, this.emu, {
       onStdout: (text) => options.onStdout?.(text),
       stdin: this.stdin,
+      arch: this.arch,
       onError: (err) => {
         this.ioError = err;
       },
@@ -330,18 +350,25 @@ export class CpuEmulator {
 
   getRip(): number {
     if (!this.isReady()) return CODE_ADDR;
-    return Number(this.emu.reg_read_i64(this.uc.X86_REG_RIP));
+    return this.arch === "x86"
+      ? this.emu.reg_read_i32(this.uc.X86_REG_EIP) >>> 0
+      : Number(this.emu.reg_read_i64(this.uc.X86_REG_RIP));
   }
 
   getRsp(): number {
     if (!this.isReady()) return STACK_ADDR + MEM_SIZE - 0x1000;
-    return Number(this.emu.reg_read_i64(this.uc.X86_REG_RSP));
+    return this.arch === "x86"
+      ? this.emu.reg_read_i32(this.uc.X86_REG_ESP) >>> 0
+      : Number(this.emu.reg_read_i64(this.uc.X86_REG_RSP));
   }
 
-  private readU64(addr: number): number {
-    const bytes = this.emu.mem_read(addr, 8) as Uint8Array;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, 8);
-    return Number(view.getBigUint64(0, true));
+  private readWord(addr: number): number {
+    const size = this.wordSize();
+    const bytes = this.emu.mem_read(addr, size) as Uint8Array;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, size);
+    return size === 4
+      ? view.getUint32(0, true)
+      : Number(view.getBigUint64(0, true));
   }
 
   private readByte(addr: number): number | null {
@@ -353,9 +380,9 @@ export class CpuEmulator {
     }
   }
 
-  private safeReadU64(addr: number): number | null {
+  private safeReadWord(addr: number): number | null {
     try {
-      return this.readU64(addr);
+      return this.readWord(addr);
     } catch {
       return null;
     }
@@ -485,7 +512,8 @@ export class CpuEmulator {
       const isRetOp =
         this.readByte(this.lastBlockEnd - 1) === 0xc3 ||
         this.readByte(this.lastBlockEnd - 3) === 0xc2;
-      info.isRet = isRetOp && this.safeReadU64(rsp - 8) === info.memAddr;
+      info.isRet =
+        isRetOp && this.safeReadWord(rsp - this.wordSize()) === info.memAddr;
     } else if (
       (info.kind === "READ_UNMAPPED" || info.kind === "WRITE_UNMAPPED") &&
       info.memAddr !== undefined &&
@@ -559,9 +587,10 @@ export class CpuEmulator {
       const nextRip = this.getRip();
       const nextRsp = this.getRsp();
 
-      // Detect any x86-64 `call` instruction (pushes return address in [prevRip+2, prevRip+15])
-      if (nextRsp === prevRsp - 8) {
-        const pushedAddr = this.readU64(nextRsp);
+      // Detect any x86 / x86-64 `call` instruction (pushes return address in [prevRip+2, prevRip+15])
+      const ws = this.wordSize();
+      if (nextRsp === prevRsp - ws) {
+        const pushedAddr = this.readWord(nextRsp);
         if (
           pushedAddr >= prevRip + 2 &&
           pushedAddr <= prevRip + 15 &&
@@ -681,6 +710,40 @@ export class CpuEmulator {
 
   getRegisters(): Record<string, string> {
     if (!this.isReady()) return {};
+    const segRegs = [
+      ["CS", this.uc.X86_REG_CS],
+      ["SS", this.uc.X86_REG_SS],
+      ["DS", this.uc.X86_REG_DS],
+      ["ES", this.uc.X86_REG_ES],
+      ["FS", this.uc.X86_REG_FS],
+      ["GS", this.uc.X86_REG_GS],
+    ] as const;
+
+    const snapshot: Record<string, string> = {};
+    if (this.arch === "x86") {
+      const regs32 = [
+        ["EAX", this.uc.X86_REG_EAX],
+        ["EBX", this.uc.X86_REG_EBX],
+        ["ECX", this.uc.X86_REG_ECX],
+        ["EDX", this.uc.X86_REG_EDX],
+        ["ESI", this.uc.X86_REG_ESI],
+        ["EDI", this.uc.X86_REG_EDI],
+        ["EBP", this.uc.X86_REG_EBP],
+        ["ESP", this.uc.X86_REG_ESP],
+        ["EIP", this.uc.X86_REG_EIP],
+        ["EFLAGS", this.uc.X86_REG_EFLAGS],
+      ] as const;
+      for (const [name, id] of regs32) {
+        const val = this.emu.reg_read_i32(id) >>> 0;
+        snapshot[name] = "0x" + val.toString(16).padStart(8, "0");
+      }
+      for (const [name, id] of segRegs) {
+        const val = this.emu.reg_read_i32(id) & 0xffff;
+        snapshot[name] = "0x" + val.toString(16).padStart(4, "0");
+      }
+      return snapshot;
+    }
+
     const regs64 = [
       ["RAX", this.uc.X86_REG_RAX],
       ["RBX", this.uc.X86_REG_RBX],
@@ -702,16 +765,6 @@ export class CpuEmulator {
       ["EFLAGS", this.uc.X86_REG_EFLAGS],
     ] as const;
 
-    const segRegs = [
-      ["CS", this.uc.X86_REG_CS],
-      ["SS", this.uc.X86_REG_SS],
-      ["DS", this.uc.X86_REG_DS],
-      ["ES", this.uc.X86_REG_ES],
-      ["FS", this.uc.X86_REG_FS],
-      ["GS", this.uc.X86_REG_GS],
-    ] as const;
-
-    const snapshot: Record<string, string> = {};
     for (const [name, id] of regs64) {
       const val = BigInt(this.emu.reg_read_i64(id));
       snapshot[name] =
@@ -746,8 +799,10 @@ export class CpuEmulator {
       ["XMM15", this.uc.X86_REG_XMM15],
     ] as const;
 
+    const count = this.arch === "x86" ? 8 : 16;
     const result: XmmRegisterEntry[] = [];
-    for (const [name, id] of xmmIds) {
+    for (let i = 0; i < count; i++) {
+      const [name, id] = xmmIds[i]!;
       const bytes = this.emu.reg_read(id, 16) as Uint8Array;
       result.push(formatXmmBytes(name, bytes));
     }
@@ -839,7 +894,16 @@ export class CpuEmulator {
       EBP: this.uc.X86_REG_EBP,
       ESP: this.uc.X86_REG_ESP,
       EIP: this.uc.X86_REG_EIP,
+      EFLAGS: this.uc.X86_REG_EFLAGS,
     };
+
+    if (this.arch === "x86") {
+      if (map32[upper] !== undefined) {
+        this.emu.reg_write_i32(map32[upper], Number(BigInt.asIntN(32, value)));
+        return true;
+      }
+      return false;
+    }
 
     if (map64[upper] !== undefined) {
       this.emu.reg_write_i64(map64[upper], BigInt.asIntN(64, value));
@@ -858,26 +922,31 @@ export class CpuEmulator {
   }
 
   /**
-   * Reads up to `slots` 64-bit qwords from the emulated stack starting at RSP.
+   * Reads up to `slots` machine-word slots from the emulated stack starting at RSP/ESP.
    */
   readStack(slots = 8): StackSlot[] {
     if (!this.isReady()) return [];
     const rsp = this.getRsp();
+    const ws = this.wordSize();
+    const spName = this.arch === "x86" ? "ESP" : "RSP";
     const stackLimit = STACK_ADDR + MEM_SIZE;
     const result: StackSlot[] = [];
 
     for (let i = 0; i < slots; i++) {
-      const addr = rsp + i * 8;
-      if (addr < STACK_ADDR || addr + 8 > stackLimit) break;
+      const addr = rsp + i * ws;
+      if (addr < STACK_ADDR || addr + ws > stackLimit) break;
       try {
-        const bytes = this.emu.mem_read(addr, 8) as Uint8Array;
-        const view = new DataView(bytes.buffer, bytes.byteOffset, 8);
-        const val = view.getBigUint64(0, true);
+        const bytes = this.emu.mem_read(addr, ws) as Uint8Array;
+        const view = new DataView(bytes.buffer, bytes.byteOffset, ws);
+        const val =
+          ws === 4
+            ? BigInt(view.getUint32(0, true))
+            : view.getBigUint64(0, true);
         result.push({
           address: "0x" + addr.toString(16),
-          offsetLabel: i === 0 ? "RSP" : `RSP+${i * 8}`,
-          hex: "0x" + val.toString(16).padStart(16, "0"),
-          dec: BigInt.asIntN(64, val).toString(10),
+          offsetLabel: i === 0 ? spName : `${spName}+${i * ws}`,
+          hex: "0x" + val.toString(16).padStart(ws * 2, "0"),
+          dec: BigInt.asIntN(ws * 8, val).toString(10),
         });
       } catch {
         break;

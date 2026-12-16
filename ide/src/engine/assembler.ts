@@ -1,4 +1,5 @@
-import { CODE_ADDR, wasmAssetUrl } from "./constants";
+import { CODE_ADDR, wasmAssetUrl, type ArchMode } from "./constants";
+import io32Inc from "./macros/io.inc?raw";
 import io64Inc from "./macros/io64.inc?raw";
 import { GLOBAL_MARKER, parseGlobalExports } from "./mapParser";
 
@@ -9,20 +10,22 @@ export interface AssemblyResult {
   globals: Set<string>;
 }
 
-const WEBSASM_PRELUDE = [
-  "BITS 64",
-  `ORG 0x${CODE_ADDR.toString(16)}`,
-  "[map all /out.map]",
-  "[warning -pp-macro-redef-multi]",
-  "%imacro global 1+",
-  "  [warning push]",
-  "  [warning +user]",
-  `  %warning ${GLOBAL_MARKER} %1`,
-  "  [warning pop]",
-  "%endmacro",
-  "[warning +pp-macro-redef-multi]",
-  "",
-].join("\n");
+export function buildPrelude(arch: ArchMode = "x64"): string {
+  return [
+    arch === "x86" ? "BITS 32" : "BITS 64",
+    `ORG 0x${CODE_ADDR.toString(16)}`,
+    "[map all /out.map]",
+    "[warning -pp-macro-redef-multi]",
+    "%imacro global 1+",
+    "  [warning push]",
+    "  [warning +user]",
+    `  %warning ${GLOBAL_MARKER} %1`,
+    "  [warning pop]",
+    "%endmacro",
+    "[warning +pp-macro-redef-multi]",
+    "",
+  ].join("\n");
+}
 
 async function getNasmFactory(): Promise<any> {
   const scope = globalThis as any;
@@ -36,9 +39,12 @@ async function getNasmFactory(): Promise<any> {
 }
 
 /**
- * Assembles x86-64 NASM source into raw machine-code bytes, listing, and map.
+ * Assembles x86 or x86-64 NASM source into raw machine-code bytes, listing, and map.
  */
-export async function assembleSource(source: string): Promise<AssemblyResult> {
+export async function assembleSource(
+  source: string,
+  arch: ArchMode = "x64"
+): Promise<AssemblyResult> {
   const createNasm = await getNasmFactory();
   const stderrLogs: string[] = [];
 
@@ -47,8 +53,9 @@ export async function assembleSource(source: string): Promise<AssemblyResult> {
     printErr: (line: string) => stderrLogs.push(line),
   });
 
-  nasm.FS.writeFile("/prelude.inc", WEBSASM_PRELUDE);
+  nasm.FS.writeFile("/prelude.inc", buildPrelude(arch));
   nasm.FS.writeFile("/io64.inc", io64Inc);
+  nasm.FS.writeFile("/io.inc", io32Inc);
   nasm.FS.writeFile("/main.asm", source);
 
   const exitCode = nasm.callMain([

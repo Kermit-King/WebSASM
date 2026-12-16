@@ -34,8 +34,13 @@ export function registerNasmLanguage(monaco: Monaco): void {
       "jmp", "je", "jne", "jz", "jnz", "jg", "jge", "jnle", "jnl", "jl", "jle", "jnge", "jng",
       "ja", "jae", "jnbe", "jnb", "jb", "jbe", "jnae", "jna", "jc", "jnc", "jo", "jno", "js", "jns", "jp", "jnp",
       "loop", "loope", "loopne", "jrcxz", "jecxz",
-      "call", "ret", "leave", "enter", "push", "pop", "pushf", "popf", "pushfq", "popfq",
+      "call", "ret", "leave", "enter", "push", "pop", "pushf", "popf", "pushfd", "popfd", "pushfq", "popfq",
       "nop", "int", "syscall", "sysret", "hlt", "cld", "std", "clc", "stc", "cmc",
+      "movss", "movsd", "movaps", "movups", "movd", "movq", "addss", "addsd", "subss", "subsd",
+      "mulss", "mulsd", "divss", "divsd", "sqrtss", "sqrtsd", "ucomiss", "ucomisd", "comiss", "comisd",
+      "cvtsi2ss", "cvtsi2sd", "cvtss2si", "cvtsd2si", "cvtss2sd", "cvtsd2ss", "pxor", "xorps", "xorpd",
+      "fld", "fld1", "fldz", "fldpi", "fst", "fstp", "fadd", "faddp", "fsub", "fsubp", "fmul", "fmulp",
+      "fdiv", "fdivp", "fild", "fistp", "fcomi", "fcomip", "fsqrt", "fabs", "fchs",
       "rep", "repe", "repz", "repne", "repnz", "movsb", "movsw", "movsd", "movsq",
       "stosb", "stosw", "stosd", "stosq", "lodsb", "lodsw", "lodsd", "lodsq",
       "scasb", "scasw", "scasd", "scasq", "cmpsb", "cmpsw", "cmpsd", "cmpsq",
@@ -56,6 +61,7 @@ export function registerNasmLanguage(monaco: Monaco): void {
       "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b",
       "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
       "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+      "st0", "st1", "st2", "st3", "st4", "st5", "st6", "st7",
     ],
 
     directives: [
