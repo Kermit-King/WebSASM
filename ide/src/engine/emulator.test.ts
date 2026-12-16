@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CODE_ADDR } from "./constants.ts";
 import { CpuFault, resolveFaultLine } from "./diagnostics.ts";
-import { CpuEmulator } from "./emulator.ts";
+import {
+  CpuEmulator,
+  decodeFloat80,
+  encodeFloat80,
+} from "./emulator.ts";
 import { buildLineToAddressMap } from "./listing.ts";
 
 test("buildLineToAddressMap picks the lowest address for multi-instruction lines", () => {
@@ -426,6 +430,55 @@ test("CpuEmulator resolves MISSING_RET after trailing call helper to the call li
     assert.ok(caught !== null);
     assert.equal(caught.info.kind, "MISSING_RET");
     assert.equal(resolveFaultLine(caught.info, addrToLine), 7);
+  } finally {
+    emu.dispose();
+  }
+});
+
+test("decodeFloat80 and encodeFloat80 round-trip standard and special float values", () => {
+  for (const val of [0, -0, 1, -3.5, Math.PI, 1e-310, 1e100, Infinity, -Infinity]) {
+    const encoded = encodeFloat80(val);
+    const decoded = decodeFloat80(encoded);
+    if (Object.is(val, -0)) {
+      assert.ok(Object.is(decoded, -0));
+    } else if (!Number.isFinite(val)) {
+      assert.equal(decoded, val);
+    } else {
+      assert.ok(Math.abs(decoded - val) <= Math.abs(val) * 1e-12 + 1e-320);
+    }
+  }
+  assert.ok(Number.isNaN(decodeFloat80(encodeFloat80(Number.NaN))));
+});
+
+test("CpuEmulator reads XMM and x87 FPU registers live and supports setRegister", async () => {
+  const emu = new CpuEmulator();
+  try {
+    // mov rax, 0x400c000000000000 (double 3.5)
+    // movq xmm0, rax
+    // fld1 ; fldpi ; ret
+    const code = new Uint8Array([
+      0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x40,
+      0x66, 0x48, 0x0f, 0x6e, 0xc0,
+      0xd9, 0xe8,
+      0xd9, 0xeb,
+      0xc3,
+    ]);
+    await emu.load(code);
+    emu.run();
+
+    const xmms = emu.getXmmRegisters();
+    assert.equal(xmms.length, 16);
+    assert.equal(xmms[0]!.name, "XMM0");
+    assert.equal(xmms[0]!.f64[0], "3.5");
+
+    const fpu = emu.getFpuState();
+    assert.equal(fpu.st.length, 8);
+    assert.ok(Math.abs(Number(fpu.st[0]!.value) - Math.PI) < 1e-5);
+    assert.equal(fpu.st[1]!.value, "1");
+
+    assert.equal(emu.setRegister("$rbx", 0x1234n), true);
+    assert.equal(BigInt(emu.getRegisters().RBX!), 0x1234n);
+    assert.equal(emu.setRegister("nonexistent", 1n), false);
   } finally {
     emu.dispose();
   }

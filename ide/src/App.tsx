@@ -22,7 +22,12 @@ import {
   type LogEntry,
 } from "./context/CpuContext";
 import type { AppTheme } from "./editor/nasmLanguage";
-import type { WorkerCommand, WorkerResponse } from "./engine/constants";
+import type {
+  FpuState,
+  WorkerCommand,
+  WorkerResponse,
+  XmmRegisterEntry,
+} from "./engine/constants";
 import type {
   WatchFormat,
   WatchRequest,
@@ -80,6 +85,8 @@ export default function App() {
   );
   const [stdout, setStdout] = useState("");
   const [registers, setRegisters] = useState<Record<string, string>>({});
+  const [xmmRegisters, setXmmRegisters] = useState<XmmRegisterEntry[]>([]);
+  const [fpuState, setFpuState] = useState<FpuState | null>(null);
   const [watches, setWatches] = useState<WatchRequest[]>([]);
   const [watchValues, setWatchValues] = useState<WatchValue[]>([]);
   const [currentLine, setCurrentLine] = useState<number | null>(null);
@@ -184,6 +191,8 @@ export default function App() {
         appendLog(`Build succeeded (${msg.byteCount} bytes).`);
       } else if (msg.type === "STATE") {
         setRegisters(msg.registers);
+        setXmmRegisters(msg.xmmRegisters);
+        setFpuState(msg.fpuState);
         setWatchValues(msg.watchValues);
         setCurrentLine(msg.currentLine);
         setIsDone(msg.done);
@@ -798,6 +807,8 @@ export default function App() {
             renameTab,
             registerTabEditor,
             registers,
+            xmmRegisters,
+            fpuState,
             watches,
             watchValues,
             addWatch,

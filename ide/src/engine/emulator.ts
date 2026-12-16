@@ -9,6 +9,9 @@ import {
   STEP_LINE_INSTRUCTION_LIMIT,
   wasmAssetUrl,
   WEBSASM_INT_EXIT,
+  type FpuRegisterEntry,
+  type FpuState,
+  type XmmRegisterEntry,
 } from "./constants";
 import {
   CpuFault,
@@ -17,6 +20,130 @@ import {
 } from "./diagnostics";
 import { attachIoHook, StdinBuffer, WEBSASM_INT_IO } from "./io";
 import type { StackSlot } from "./memory";
+
+/**
+ * Decodes an 80-bit x87 extended-precision floating-point value (10 bytes,
+ * little-endian: 64-bit significand with explicit integer bit, 15-bit biased
+ * exponent with bias 16383, 1-bit sign) into a JS IEEE-754 double.
+ */
+export function decodeFloat80(bytes: Uint8Array): number {
+  if (bytes.length < 10) return Number.NaN;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, 10);
+  const mantissa = view.getBigUint64(0, true);
+  const expSign = view.getUint16(8, true);
+  const sign = (expSign & 0x8000) !== 0 ? -1 : 1;
+  const exp = expSign & 0x7fff;
+
+  if (exp === 0) {
+    if (mantissa === 0n) return sign < 0 ? -0 : 0;
+    // Subnormal: value = (-1)^s * mantissa * 2^(-16382 - 63)
+    return sign * Number(mantissa) * Math.pow(2, -16445);
+  }
+
+  if (exp === 0x7fff) {
+    // Infinity when fractional part is 0 (bit 63 may be 1); otherwise NaN
+    const frac = mantissa & 0x7fffffffffffffffn;
+    return frac === 0n ? sign * Infinity : Number.NaN;
+  }
+
+  const unbiased = exp - 16383;
+  // Split 64-bit mantissa into high 32 and low 32 bits for full double precision
+  const hi = Number((mantissa >> 32n) & 0xffffffffn);
+  const lo = Number(mantissa & 0xffffffffn);
+  const normalized = hi / 0x80000000 + lo / 0x8000000000000000;
+  return sign * normalized * Math.pow(2, unbiased);
+}
+
+/**
+ * Encodes a JS IEEE-754 double into an 80-bit x87 extended-precision float
+ * (10 bytes, little-endian).
+ */
+export function encodeFloat80(value: number): Uint8Array {
+  const out = new Uint8Array(10);
+  const view = new DataView(out.buffer);
+  const f64 = new ArrayBuffer(8);
+  const f64View = new DataView(f64);
+  f64View.setFloat64(0, value, true);
+  const bits = f64View.getBigUint64(0, true);
+  const sign = (bits >> 63n) & 1n;
+  const exp64 = Number((bits >> 52n) & 0x7ffn);
+  const frac64 = bits & 0xfffffffffffffn;
+
+  if (exp64 === 0 && frac64 === 0n) {
+    view.setBigUint64(0, 0n, true);
+    view.setUint16(8, Number(sign) << 15, true);
+    return out;
+  }
+
+  if (exp64 === 0x7ff) {
+    const mant =
+      frac64 === 0n
+        ? 0x8000000000000000n
+        : 0xc000000000000000n | (frac64 << 11n);
+    view.setBigUint64(0, mant, true);
+    view.setUint16(8, (Number(sign) << 15) | 0x7fff, true);
+    return out;
+  }
+
+  let exp80: number;
+  let mant80: bigint;
+  if (exp64 === 0) {
+    // Subnormal double -> normalize for 80-bit extended
+    let f = frac64;
+    let shift = 0;
+    while ((f & 0x10000000000000n) === 0n) {
+      f <<= 1n;
+      shift++;
+    }
+    exp80 = 16383 - 1022 - shift;
+    mant80 = f << 11n;
+  } else {
+    exp80 = exp64 - 1023 + 16383;
+    mant80 = 0x8000000000000000n | (frac64 << 11n);
+  }
+
+  view.setBigUint64(0, mant80, true);
+  view.setUint16(8, (Number(sign) << 15) | (exp80 & 0x7fff), true);
+  return out;
+}
+
+function formatFloat(v: number): string {
+  if (Number.isNaN(v)) return "NaN";
+  if (v === Infinity) return "Infinity";
+  if (v === -Infinity) return "-Infinity";
+  if (Object.is(v, -0)) return "-0";
+  return Number.isInteger(v) && Math.abs(v) < 1e15
+    ? v.toString()
+    : Number(v.toPrecision(7)).toString();
+}
+
+export function formatXmmBytes(name: string, bytes: Uint8Array): XmmRegisterEntry {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, 16);
+  let hex = "0x";
+  for (let i = 15; i >= 0; i--) {
+    hex += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return {
+    name,
+    hex,
+    f64: [
+      formatFloat(view.getFloat64(0, true)),
+      formatFloat(view.getFloat64(8, true)),
+    ],
+    f32: [
+      formatFloat(view.getFloat32(0, true)),
+      formatFloat(view.getFloat32(4, true)),
+      formatFloat(view.getFloat32(8, true)),
+      formatFloat(view.getFloat32(12, true)),
+    ],
+    i32: [
+      view.getInt32(0, true),
+      view.getInt32(4, true),
+      view.getInt32(8, true),
+      view.getInt32(12, true),
+    ],
+  };
+}
 
 export interface EmulatorLoadOptions {
   stdin?: string;
@@ -596,6 +723,133 @@ export class CpuEmulator {
         "0x" + BigInt.asUintN(16, val).toString(16).padStart(4, "0");
     }
     return snapshot;
+  }
+
+  getXmmRegisters(): XmmRegisterEntry[] {
+    if (!this.isReady()) return [];
+    const xmmIds = [
+      ["XMM0", this.uc.X86_REG_XMM0],
+      ["XMM1", this.uc.X86_REG_XMM1],
+      ["XMM2", this.uc.X86_REG_XMM2],
+      ["XMM3", this.uc.X86_REG_XMM3],
+      ["XMM4", this.uc.X86_REG_XMM4],
+      ["XMM5", this.uc.X86_REG_XMM5],
+      ["XMM6", this.uc.X86_REG_XMM6],
+      ["XMM7", this.uc.X86_REG_XMM7],
+      ["XMM8", this.uc.X86_REG_XMM8],
+      ["XMM9", this.uc.X86_REG_XMM9],
+      ["XMM10", this.uc.X86_REG_XMM10],
+      ["XMM11", this.uc.X86_REG_XMM11],
+      ["XMM12", this.uc.X86_REG_XMM12],
+      ["XMM13", this.uc.X86_REG_XMM13],
+      ["XMM14", this.uc.X86_REG_XMM14],
+      ["XMM15", this.uc.X86_REG_XMM15],
+    ] as const;
+
+    const result: XmmRegisterEntry[] = [];
+    for (const [name, id] of xmmIds) {
+      const bytes = this.emu.reg_read(id, 16) as Uint8Array;
+      result.push(formatXmmBytes(name, bytes));
+    }
+    return result;
+  }
+
+  getFpuState(): FpuState {
+    if (!this.isReady()) {
+      return { st: [], fpsw: "0x0000", fpcw: "0x0000", fptag: "0x0000", mxcsr: "0x00000000" };
+    }
+
+    const stIds = [
+      ["ST0", this.uc.X86_REG_ST0],
+      ["ST1", this.uc.X86_REG_ST1],
+      ["ST2", this.uc.X86_REG_ST2],
+      ["ST3", this.uc.X86_REG_ST3],
+      ["ST4", this.uc.X86_REG_ST4],
+      ["ST5", this.uc.X86_REG_ST5],
+      ["ST6", this.uc.X86_REG_ST6],
+      ["ST7", this.uc.X86_REG_ST7],
+    ] as const;
+
+    const st: FpuRegisterEntry[] = [];
+    for (const [name, id] of stIds) {
+      const bytes = this.emu.reg_read(id, 10) as Uint8Array;
+      let hex = "0x";
+      for (let i = 9; i >= 0; i--) {
+        hex += bytes[i]!.toString(16).padStart(2, "0");
+      }
+      st.push({
+        name,
+        value: formatFloat(decodeFloat80(bytes)),
+        hex,
+      });
+    }
+
+    const readHex = (id: number, size: number) => {
+      try {
+        const b = this.emu.reg_read(id, size) as Uint8Array;
+        let h = "0x";
+        for (let i = size - 1; i >= 0; i--) {
+          h += b[i]!.toString(16).padStart(2, "0");
+        }
+        return h;
+      } catch {
+        return "0x" + "0".repeat(size * 2);
+      }
+    };
+
+    return {
+      st,
+      fpsw: readHex(this.uc.X86_REG_FPSW, 2),
+      fpcw: readHex(this.uc.X86_REG_FPCW, 2),
+      fptag: readHex(this.uc.X86_REG_FPTAG, 2),
+      mxcsr: readHex(this.uc.X86_REG_MXCSR, 4),
+    };
+  }
+
+  setRegister(name: string, value: bigint): boolean {
+    if (!this.isReady()) return false;
+    const upper = name.replace(/^\$/, "").toUpperCase();
+    const map64: Record<string, number> = {
+      RAX: this.uc.X86_REG_RAX,
+      RBX: this.uc.X86_REG_RBX,
+      RCX: this.uc.X86_REG_RCX,
+      RDX: this.uc.X86_REG_RDX,
+      RSI: this.uc.X86_REG_RSI,
+      RDI: this.uc.X86_REG_RDI,
+      RBP: this.uc.X86_REG_RBP,
+      RSP: this.uc.X86_REG_RSP,
+      R8: this.uc.X86_REG_R8,
+      R9: this.uc.X86_REG_R9,
+      R10: this.uc.X86_REG_R10,
+      R11: this.uc.X86_REG_R11,
+      R12: this.uc.X86_REG_R12,
+      R13: this.uc.X86_REG_R13,
+      R14: this.uc.X86_REG_R14,
+      R15: this.uc.X86_REG_R15,
+      RIP: this.uc.X86_REG_RIP,
+      EFLAGS: this.uc.X86_REG_EFLAGS,
+    };
+    const map32: Record<string, number> = {
+      EAX: this.uc.X86_REG_EAX,
+      EBX: this.uc.X86_REG_EBX,
+      ECX: this.uc.X86_REG_ECX,
+      EDX: this.uc.X86_REG_EDX,
+      ESI: this.uc.X86_REG_ESI,
+      EDI: this.uc.X86_REG_EDI,
+      EBP: this.uc.X86_REG_EBP,
+      ESP: this.uc.X86_REG_ESP,
+      EIP: this.uc.X86_REG_EIP,
+    };
+
+    if (map64[upper] !== undefined) {
+      this.emu.reg_write_i64(map64[upper], BigInt.asIntN(64, value));
+      return true;
+    }
+    if (map32[upper] !== undefined) {
+      this.emu.reg_write_i32(map32[upper], Number(BigInt.asIntN(32, value)));
+      return true;
+    }
+    return false;
   }
 
   readMemory(addr: number, length: number): Uint8Array {

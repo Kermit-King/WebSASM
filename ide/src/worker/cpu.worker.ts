@@ -1,5 +1,10 @@
 import { assembleSource } from "../engine/assembler";
-import { CODE_ADDR, type WorkerCommand, type WorkerResponse } from "../engine/constants";
+import {
+  CODE_ADDR,
+  type WorkerCommand,
+  type WorkerResponse,
+  type XmmRegisterEntry,
+} from "../engine/constants";
 import {
   CpuFault,
   formatCpuFault,
@@ -31,26 +36,33 @@ function postResponse(message: WorkerResponse): void {
   self.postMessage(message);
 }
 
-function evaluateWatches(registers: Record<string, string>): WatchValue[] {
+function evaluateWatches(
+  registers: Record<string, string>,
+  xmmRegisters: XmmRegisterEntry[]
+): WatchValue[] {
   if (!emulator.isReady()) return [];
   const readMemory = (addr: number, length: number) =>
     emulator.readMemory(addr, length);
   return watchRequests.map((req) =>
-    evaluateWatchRequest(req, symbolMap, registers, readMemory)
+    evaluateWatchRequest(req, symbolMap, registers, readMemory, xmmRegisters)
   );
 }
 
 function broadcastState(done: boolean, hitBreakpoint = false): void {
   const rip = emulator.getRip();
   const registers = emulator.getRegisters();
+  const xmmRegisters = emulator.getXmmRegisters();
+  const fpuState = emulator.getFpuState();
   postResponse({
     type: "STATE",
     registers,
+    xmmRegisters,
+    fpuState,
     currentLine: addressToLine[rip] ?? null,
     done,
     hitBreakpoint,
     stack: emulator.readStack(8),
-    watchValues: evaluateWatches(registers),
+    watchValues: evaluateWatches(registers, xmmRegisters),
     symbols: dataSymbols,
   });
 }

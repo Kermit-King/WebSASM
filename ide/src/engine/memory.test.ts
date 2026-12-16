@@ -113,6 +113,24 @@ test("evaluateWatchRequest distinguishes isAddress true vs false and errors on n
   );
   assert.equal(goodPtrDeref.value, "42");
   assert.equal(goodPtrDeref.address, "0x100060");
+
+  // Direct XMM register watch (3.5 in low f64 lane)
+  const xmmWatch = evaluateWatchRequest(
+    { id: "6", expr: "xmm0", size: 8, format: "float", arraySize: 1, isAddress: false },
+    symbols,
+    regs,
+    readMem,
+    [
+      {
+        name: "XMM0",
+        hex: "0x0000000000000000400c000000000000",
+        f64: ["3.5", "0"],
+        f32: ["0", "2.1875", "0", "0"],
+        i32: [0, 1074528256, 0, 0],
+      },
+    ]
+  );
+  assert.equal(xmmWatch.value, "3.5");
 });
 
 test("CpuEmulator.readStack reflects pushed values live", async () => {

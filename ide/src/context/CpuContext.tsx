@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { AppTheme } from "../editor/nasmLanguage";
+import type { FpuState, XmmRegisterEntry } from "../engine/constants";
 import type {
   WatchFormat,
   WatchRequest,
@@ -150,6 +151,8 @@ export interface CpuContextValue {
   renameTab: (tabId: string, newName: string) => void;
   registerTabEditor: (tabId: string, editor: any, monaco: any) => void;
   registers: Record<string, string>;
+  xmmRegisters: XmmRegisterEntry[];
+  fpuState: FpuState | null;
   watches: WatchRequest[];
   watchValues: WatchValue[];
   addWatch: (

@@ -1,3 +1,5 @@
+import type { XmmRegisterEntry } from "./constants";
+
 export type WatchSize = 1 | 2 | 4 | 8;
 export type WatchFormat =
   | "smart"
@@ -243,11 +245,22 @@ export function formatMemoryBytes(
  *   address (e.g. `0x100060`, `rsp`, a pointer variable `ptr` holding an
  *   address) and dereferences it; non-address values error out cleanly.
  */
+function xmmHexToLittleEndianBytes(hex: string): Uint8Array {
+  const clean = hex.replace(/^0x/i, "").padStart(32, "0");
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    const pos = 30 - i * 2;
+    bytes[i] = parseInt(clean.slice(pos, pos + 2), 16) || 0;
+  }
+  return bytes;
+}
+
 export function evaluateWatchRequest(
   req: WatchRequest,
   symbols: Record<string, number>,
   registers: Record<string, string>,
-  readMemory: (addr: number, length: number) => Uint8Array
+  readMemory: (addr: number, length: number) => Uint8Array,
+  xmmRegisters?: XmmRegisterEntry[]
 ): WatchValue {
   const trimmed = req.expr.trim();
   const count = clampArraySize(req.arraySize);
@@ -272,6 +285,18 @@ export function evaluateWatchRequest(
         expr: req.expr,
         address: null,
         value: formatSingleScalar(regVal, req.size, req.format),
+      };
+    }
+
+    const xmm = xmmRegisters?.find((entry) => entry.name === upper);
+    if (xmm) {
+      const bytes = xmmHexToLittleEndianBytes(xmm.hex);
+      const maxCount = Math.max(1, Math.min(count, Math.floor(16 / req.size)));
+      return {
+        id: req.id,
+        expr: req.expr,
+        address: null,
+        value: formatMemoryBytes(bytes, req.size, req.format, maxCount),
       };
     }
 
