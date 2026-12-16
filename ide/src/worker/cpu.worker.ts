@@ -7,7 +7,11 @@ import {
 } from "../engine/diagnostics";
 import { CpuEmulator } from "../engine/emulator";
 import { buildLineToAddressMap, parseListing } from "../engine/listing";
-import { parseMapFile, resolveEntryAndBounds } from "../engine/mapParser";
+import {
+  parseMapFile,
+  resolveEntryAndBounds,
+  validateEntryPoint,
+} from "../engine/mapParser";
 import {
   evaluateWatchRequest,
   type SymbolEntry,
@@ -63,12 +67,13 @@ function resolveBreakpointAddresses(): Set<number> {
 }
 
 async function assembleAndLoad(source: string, stdin?: string): Promise<void> {
-  const { bytes, listing, map } = await assembleSource(source);
+  const { bytes, listing, map, globals } = await assembleSource(source);
   const mapInfo = parseMapFile(map);
   const { entryAddr, codeEndAddr, sectionStarts } = resolveEntryAndBounds(
     mapInfo,
     bytes.length,
-    CODE_ADDR
+    CODE_ADDR,
+    globals
   );
 
   symbolMap = mapInfo.symbols;
@@ -111,7 +116,9 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
     }
 
     if (cmd.type === "BUILD") {
-      const { bytes } = await assembleSource(cmd.source);
+      const { bytes, map, globals } = await assembleSource(cmd.source);
+      const mapInfo = parseMapFile(map);
+      validateEntryPoint(mapInfo, globals);
       postResponse({ type: "BUILT", byteCount: bytes.length });
       return;
     }

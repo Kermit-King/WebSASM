@@ -1,10 +1,12 @@
 import { CODE_ADDR, wasmAssetUrl } from "./constants";
 import io64Inc from "./macros/io64.inc?raw";
+import { GLOBAL_MARKER, parseGlobalExports } from "./mapParser";
 
 export interface AssemblyResult {
   bytes: Uint8Array;
   listing: string;
   map: string;
+  globals: Set<string>;
 }
 
 const WEBSASM_PRELUDE = [
@@ -13,6 +15,7 @@ const WEBSASM_PRELUDE = [
   "[map all /out.map]",
   "[warning -pp-macro-redef-multi]",
   "%imacro global 1+",
+  `  %warning ${GLOBAL_MARKER} %1`,
   "%endmacro",
   "[warning +pp-macro-redef-multi]",
   "",
@@ -58,12 +61,14 @@ export async function assembleSource(source: string): Promise<AssemblyResult> {
   ]);
 
   if (exitCode !== 0) {
-    throw new Error(stderrLogs.join("\n") || `NASM exited with code ${exitCode}`);
+    const errorLines = stderrLogs.filter((line) => !line.includes(GLOBAL_MARKER));
+    throw new Error(errorLines.join("\n") || `NASM exited with code ${exitCode}`);
   }
 
   return {
     bytes: nasm.FS.readFile("/out.bin") as Uint8Array,
     listing: nasm.FS.readFile("/out.lst", { encoding: "utf8" }) as string,
     map: nasm.FS.readFile("/out.map", { encoding: "utf8" }) as string,
+    globals: parseGlobalExports(stderrLogs),
   };
 }

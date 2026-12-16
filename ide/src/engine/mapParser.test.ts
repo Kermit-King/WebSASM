@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CODE_ADDR } from "./constants.ts";
 import { parseListing } from "./listing.ts";
-import { parseMapFile, resolveEntryAndBounds } from "./mapParser.ts";
+import {
+  parseGlobalExports,
+  parseMapFile,
+  resolveEntryAndBounds,
+  validateEntryPoint,
+} from "./mapParser.ts";
 
 test("parseMapFile extracts section bounds and symbol addresses", () => {
   const sampleMap = `
@@ -71,4 +76,67 @@ test("parseListing separates .data and .text offsets using sectionStarts", () =>
   assert.equal(map[0x10005c], 2);
   assert.equal(map[0x100000], 4);
   assert.equal(map[0x100003], 5);
+});
+
+test("parseGlobalExports extracts symbols from NASM global warning lines", () => {
+  const globals = parseGlobalExports([
+    "/main.asm:3: warning: __WEBSASM_GLOBAL__ main [-w+user]",
+    "/main.asm:4: warning: __WEBSASM_GLOBAL__ helper, worker:function hidden [-w+user]",
+    "/main.asm:9: warning: unrelated user warning [-w+user]",
+  ]);
+
+  assert.deepEqual(Array.from(globals).sort(), ["helper", "main", "worker"]);
+});
+
+test("validateEntryPoint strictly requires both global main/CMAIN and label definition", () => {
+  const withMain = {
+    sections: {
+      ".text": {
+        name: ".text",
+        vstart: CODE_ADDR,
+        start: CODE_ADDR,
+        stop: CODE_ADDR + 0x10,
+        length: 0x10,
+        className: "progbits",
+      },
+    },
+    symbols: { main: CODE_ADDR + 4 },
+    symbolSections: { main: ".text" },
+  };
+  const withoutMain = {
+    ...withMain,
+    symbols: { helper: CODE_ADDR },
+    symbolSections: { helper: ".text" },
+  };
+
+  // Valid: both global main and main: label exist
+  assert.equal(validateEntryPoint(withMain, new Set(["main"])), CODE_ADDR + 4);
+  assert.equal(
+    resolveEntryAndBounds(withMain, 0x10, CODE_ADDR, new Set(["main"])).entryAddr,
+    CODE_ADDR + 4
+  );
+
+  // Missing global declaration
+  assert.throws(
+    () => validateEntryPoint(withMain, new Set()),
+    /undefined reference to 'main'[\s\S]*not exported/i
+  );
+
+  // Declared global main, missing label
+  assert.throws(
+    () => validateEntryPoint(withoutMain, new Set(["main"])),
+    /undefined reference to 'main'[\s\S]*no `CMAIN:`/i
+  );
+
+  // Used global CMAIN without %include "io64.inc"
+  assert.throws(
+    () => validateEntryPoint(withoutMain, new Set(["CMAIN"])),
+    /undefined reference to 'main'[\s\S]*io64\.inc/i
+  );
+
+  // Neither global nor label
+  assert.throws(
+    () => validateEntryPoint(withoutMain, new Set()),
+    /undefined reference to 'main'[\s\S]*No `global CMAIN`/i
+  );
 });
