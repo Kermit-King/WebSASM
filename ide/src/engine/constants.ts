@@ -66,7 +66,8 @@ export type WorkerCommand =
   | { type: "STEP_INTO" }
   | { type: "STEP_OVER" }
   | { type: "CONTINUE" }
-  | { type: "RUN" };
+  | { type: "RUN" }
+  | { type: "GDB_COMMAND"; command: string };
 
 export type WorkerResponse =
   | {
@@ -89,6 +90,13 @@ export type WorkerResponse =
   | {
       type: "OUTPUT";
       text: string;
+    }
+  | {
+      type: "GDB_OUTPUT";
+      command: string;
+      output: string;
+      isError?: boolean;
+      breakpoints?: number[];
     }
   | {
       type: "ERROR";

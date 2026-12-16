@@ -4,6 +4,7 @@ import "dockview-react/dist/styles/dockview.css";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { EditorPanel } from "./components/EditorPanel";
 import { EditorTabHeader } from "./components/EditorTabHeader";
+import { GdbPanel } from "./components/GdbPanel";
 import { LogPanel } from "./components/LogPanel";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { RegistersPanel } from "./components/RegistersPanel";
@@ -20,6 +21,7 @@ import {
   STORAGE_KEYS,
   writeStorage,
   type EditorTab,
+  type GdbLogEntry,
   type LogEntry,
 } from "./context/CpuContext";
 import type { AppTheme } from "./editor/nasmLanguage";
@@ -42,6 +44,7 @@ const dockviewComponents = {
   registersPanel: RegistersPanel,
   memoryPanel: MemoryPanel,
   logPanel: LogPanel,
+  gdbPanel: GdbPanel,
   consolePanel: ConsolePanel,
 };
 
@@ -64,6 +67,7 @@ export default function App() {
   const initialTabs = initialTabsRef.current;
 
   const logIdRef = useRef(1);
+  const gdbLogIdRef = useRef(1);
   const watchIdRef = useRef(1);
   const themeClicksRef = useRef<number[]>([]);
   const nextTabNumRef = useRef(
@@ -101,8 +105,12 @@ export default function App() {
       isError: false,
     },
   ]);
+  const [gdbLogs, setGdbLogs] = useState<GdbLogEntry[]>([]);
   const [isDone, setIsDone] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
+
+  const debugTabIdRef = useRef<string | null>(debugTabId);
+  debugTabIdRef.current = debugTabId;
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
   const tabsRef = useRef(tabs);
@@ -128,6 +136,17 @@ export default function App() {
 
   const clearLogs = useCallback(() => {
     setLogs([]);
+  }, []);
+
+  const clearGdbLogs = useCallback(() => {
+    setGdbLogs([]);
+  }, []);
+
+  const runGdbCommand = useCallback((command: string) => {
+    workerRef.current?.postMessage({
+      type: "GDB_COMMAND",
+      command,
+    } satisfies WorkerCommand);
   }, []);
 
   const addWatch = useCallback(
@@ -166,7 +185,7 @@ export default function App() {
   const hideDebugPanels = useCallback(() => {
     const api = dockviewApiRef.current;
     if (!api) return;
-    for (const id of ["memory", "registers"]) {
+    for (const id of ["memory", "registers", "gdb"]) {
       const panel = api.getPanel(id);
       if (panel) {
         api.removePanel(panel);
@@ -204,6 +223,27 @@ export default function App() {
           appendLog("Execution finished.");
         } else if (msg.hitBreakpoint && msg.currentLine !== null) {
           appendLog(`Hit breakpoint at line ${msg.currentLine}.`);
+        }
+      } else if (msg.type === "GDB_OUTPUT") {
+        const id = gdbLogIdRef.current++;
+        setGdbLogs((prev) => [
+          ...prev,
+          {
+            id,
+            command: msg.command,
+            output: msg.output,
+            isError: Boolean(msg.isError),
+          },
+        ]);
+        if (msg.breakpoints !== undefined) {
+          const targetId = debugTabIdRef.current;
+          if (targetId) {
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === targetId ? { ...t, breakpoints: msg.breakpoints! } : t
+              )
+            );
+          }
         }
       } else if (msg.type === "ERROR") {
         setIsDone(true);
@@ -397,11 +437,26 @@ export default function App() {
         position: { referencePanel: "registers", direction: "below" },
       });
     }
+    if (!api.getPanel("gdb")) {
+      const logsPanel = api.getPanel("logs");
+      api.addPanel({
+        id: "gdb",
+        component: "gdbPanel",
+        title: "Debug Console (GDB)",
+        ...(logsPanel
+          ? { position: { referencePanel: "logs", direction: "within" as const } }
+          : { position: { referencePanel: "memory", direction: "below" as const } }),
+      });
+      logsPanel?.api.setActive();
+    }
     registersPanel.group.api.setSize({ width: debugWidth });
   };
 
   const sendCommand = (
-    type: Exclude<WorkerCommand["type"], "SET_BREAKPOINTS" | "SET_WATCHES">
+    type: Exclude<
+      WorkerCommand["type"],
+      "SET_BREAKPOINTS" | "SET_WATCHES" | "GDB_COMMAND"
+    >
   ) => {
     if (type === "BUILD") {
       if (!activeTab) return;
@@ -446,6 +501,7 @@ export default function App() {
         );
       }
       setDebugTabId(activeTab.id);
+      setGdbLogs([]);
       showDebugPanels();
       setStdout("");
       appendLog(`Starting debug session (${activeTab.fileName}, ${arch})...`);
@@ -839,6 +895,11 @@ export default function App() {
             removeWatch,
             logs,
             clearLogs,
+            gdbLogs,
+            runGdbCommand,
+            clearGdbLogs,
+            isDone,
+            isRunning,
             stdin,
             setStdin,
             stdout,

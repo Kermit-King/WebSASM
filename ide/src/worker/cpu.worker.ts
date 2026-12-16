@@ -12,6 +12,7 @@ import {
   resolveFaultLine,
 } from "../engine/diagnostics";
 import { CpuEmulator } from "../engine/emulator";
+import { executeGdbCommand } from "../engine/gdb";
 import { buildLineToAddressMap, parseListing } from "../engine/listing";
 import {
   parseMapFile,
@@ -161,6 +162,31 @@ self.onmessage = async (event: MessageEvent<WorkerCommand>) => {
       }
       await assembleAndLoad(cmd.source, cmd.stdin, cmd.arch ?? "x64");
       broadcastState(emulator.isDone());
+      return;
+    }
+
+    if (cmd.type === "GDB_COMMAND") {
+      const result = executeGdbCommand(cmd.command, {
+        emulator,
+        addressToLine,
+        lineToAddr,
+        symbolMap,
+        breakpointLines,
+        setBreakpointLines: (lines) => {
+          breakpointLines = lines;
+        },
+        resolveBreakpointAddresses,
+      });
+      postResponse({
+        type: "GDB_OUTPUT",
+        command: cmd.command,
+        output: result.output,
+        isError: result.isError,
+        breakpoints: result.breakpoints,
+      });
+      if (result.stateChanged) {
+        broadcastState(result.done ?? emulator.isDone(), result.hitBreakpoint);
+      }
       return;
     }
 

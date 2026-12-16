@@ -46,6 +46,13 @@ export interface LogEntry {
   isError: boolean;
 }
 
+export interface GdbLogEntry {
+  id: number;
+  command: string;
+  output: string;
+  isError: boolean;
+}
+
 export const STORAGE_KEYS = {
   tabs: "websasm.tabs",
   activeTabId: "websasm.activeTabId",
@@ -199,6 +206,11 @@ export interface CpuContextValue {
   removeWatch: (id: string) => void;
   logs: LogEntry[];
   clearLogs: () => void;
+  gdbLogs: GdbLogEntry[];
+  runGdbCommand: (command: string) => void;
+  clearGdbLogs: () => void;
+  isDone: boolean;
+  isRunning: boolean;
   stdin: string;
   setStdin: (stdin: string) => void;
   stdout: string;
