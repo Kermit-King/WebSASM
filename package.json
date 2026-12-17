@@ -5,9 +5,18 @@
   "scripts": {
     "dev": "npm --prefix ide run dev",
     "build": "npm --prefix ide run build",
-    "test": "tsx --test ide/src/engine/*.test.ts"
+    "test": "tsx --test ide/src/engine/*.test.ts",
+    "test:e2e": "playwright test"
   },
-  "keywords": ["assembly", "x86-64", "nasm", "unicorn", "wasm", "sasm", "ide"],
+  "keywords": [
+    "assembly",
+    "x86-64",
+    "nasm",
+    "unicorn",
+    "wasm",
+    "sasm",
+    "ide"
+  ],
   "author": "",
   "license": "MIT",
   "type": "commonjs",
@@ -15,6 +24,7 @@
     "@alexaltea/unicorn-js": "^2.1.4"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
